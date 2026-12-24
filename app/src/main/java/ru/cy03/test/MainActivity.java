@@ -7,6 +7,9 @@ import android.app.DownloadManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.widget.CheckBox;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.net.wifi.WifiManager;
 import android.widget.EditText;
 import java.io.ByteArrayOutputStream;
 import android.bluetooth.BluetoothAdapter;
@@ -64,7 +67,10 @@ public class MainActivity extends Activity implements Brain.Listener {
     private byte[] lastJpeg, lastWav;
     private EditText question;
     private CheckBox withPhoto, useGpu, wakePhoto;
-    private long ignoreWakeUntil;
+    private long ignoreWakeUntil, photoStarted;
+    private RadioButton detailed;
+    private WifiPhoto wifi;
+    private boolean awaitingSsid;
     private TextView answerView, modelStatus;
     private long askedAt;
     private final Runnable autoStop = () -> stopRecord();
@@ -122,6 +128,17 @@ public class MainActivity extends Activity implements Brain.Listener {
         root.addView(useGpu);
         button(root, "Загрузить модель в память", v -> loadModel());
 
+        RadioGroup modes = new RadioGroup(this);
+        RadioButton fast = new RadioButton(this);
+        fast.setText("Быстрое фото (несколько секунд)");
+        fast.setId(View.generateViewId());
+        detailed = new RadioButton(this);
+        detailed.setText("Подробное фото по Wi-Fi (дольше)");
+        detailed.setId(View.generateViewId());
+        modes.addView(fast);
+        modes.addView(detailed);
+        modes.check(fast.getId());
+        root.addView(modes);
         wakePhoto = new CheckBox(this);
         wakePhoto.setText("По «Hey Star» ещё и делать фото");
         root.addView(wakePhoto);
@@ -284,6 +301,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         main.removeCallbacks(autoStop);
         main.removeCallbacks(photoTimeout);
         afterPhoto = afterRecording = null;
+        cancelDetailed();
         queue.clear();
         commands.clear();
         files.clear();
@@ -418,6 +436,7 @@ public class MainActivity extends Activity implements Brain.Listener {
             return;
         }
         say(String.format("← %02x: %s", cmd, hex(p)));
+        if (cmd == 0x25 && awaitingSsid) onSsid(p);
         if (cmd == 0x97 && !recording) wake();
         if (cmd == 0x17 && p.length >= 2) {
             status.setText("Подключено, заряд " + ((p[0] & 0x0F) * 10 + (p[1] & 0x0F)) + "%");
@@ -448,8 +467,112 @@ public class MainActivity extends Activity implements Brain.Listener {
         finishPhoto();
     };
 
+    private final Runnable ssidTimeout = () -> {
+        say("Очки не прислали имя Wi-Fi сети");
+        finishDetailed(null);
+    };
+
+    private void takeDetailedPhoto() {
+        if (Build.VERSION.SDK_INT < 29) {
+            say("Подробное фото требует Android 10 или новее");
+            afterPhoto = null;
+            return;
+        }
+        WifiManager wm = getApplicationContext().getSystemService(WifiManager.class);
+        if (!wm.isWifiEnabled()) {
+            status.setText("Включите Wi-Fi на телефоне");
+            afterPhoto = null;
+            return;
+        }
+        photoBusy = true;
+        photoStarted = System.currentTimeMillis();
+        image.setImageDrawable(null);
+        status.setText("Подробное фото, это долго…");
+        speak("Снимаю подробное фото, подождите.");
+        send(0x22, 0x30); // stored on the glasses, full resolution
+        main.postDelayed(openWifi, 2500);
+    }
+
+    private final Runnable openWifi = () -> {
+        awaitingSsid = true;
+        send(0x39, 0x30);
+        main.postDelayed(ssidTimeout, 10000);
+    };
+
+    private void onSsid(byte[] p) {
+        StringBuilder name = new StringBuilder();
+        for (byte b : p) {
+            if (b >= 0x20 && b < 0x7f) name.append((char) b);
+            else if (name.length() >= 4) break;
+        }
+        String ssid = name.toString().trim();
+        if (ssid.length() < 4) return;
+        awaitingSsid = false;
+        main.removeCallbacks(ssidTimeout);
+        say("Сеть очков: " + ssid);
+        wifi = new WifiPhoto(this, new WifiPhoto.Listener() {
+            @Override
+            public void note(String text) {
+                say(text);
+            }
+
+            @Override
+            public void done(byte[] jpeg) {
+                finishDetailed(jpeg);
+            }
+        });
+        // The access point needs a while to appear after the command.
+        main.postDelayed(joinWifi = () -> wifi.join(ssid), 12000);
+    }
+
+    private Runnable joinWifi;
+
+    private void cancelDetailed() {
+        main.removeCallbacks(openWifi);
+        main.removeCallbacks(ssidTimeout);
+        if (joinWifi != null) main.removeCallbacks(joinWifi);
+        if (wifi != null) wifi.cancel();
+        wifi = null;
+        awaitingSsid = false;
+    }
+
+    private void finishDetailed(byte[] jpeg) {
+        cancelDetailed();
+        send(0x44, 0x30, 0x01); // close the session, keep the files on the glasses
+        photoBusy = false;
+        Bitmap b = null;
+        if (jpeg != null) {
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = 2;
+            b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, options);
+        }
+        say("Подробное фото за " + (System.currentTimeMillis() - photoStarted) / 1000 + " с"
+                + (b == null ? ": не получено" : ", " + b.getWidth() + "x" + b.getHeight()));
+        usePhoto(b);
+    }
+
+    private void usePhoto(Bitmap b) {
+        image.setImageBitmap(b);
+        lastJpeg = null;
+        if (b != null) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            b.compress(Bitmap.CompressFormat.JPEG, 95, out);
+            lastJpeg = out.toByteArray();
+        }
+        Runnable next = afterPhoto;
+        afterPhoto = null;
+        if (next != null) {
+            if (lastJpeg != null) next.run();
+            else status.setText("Фото не получилось, попробуйте ещё раз");
+        }
+    }
+
     private void takePhoto() {
         if (!ready || photoBusy) return;
+        if (detailed.isChecked()) {
+            takeDetailedPhoto();
+            return;
+        }
         photoBusy = true;
         photo = new byte[0];
         photoChunks = 0;
@@ -465,19 +588,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         Bitmap b = BitmapFactory.decodeByteArray(photo, 0, photo.length);
         say("Фото: кусков " + photoChunks + ", байт " + photo.length
                 + (b == null ? ", не открылось" : ", " + b.getWidth() + "x" + b.getHeight()));
-        image.setImageBitmap(b);
-        lastJpeg = null;
-        if (b != null) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            b.compress(Bitmap.CompressFormat.JPEG, 95, out);
-            lastJpeg = out.toByteArray();
-        }
-        Runnable next = afterPhoto;
-        afterPhoto = null;
-        if (next != null) {
-            if (lastJpeg != null) next.run();
-            else status.setText("Фото не получилось, попробуйте ещё раз");
-        }
+        usePhoto(b);
     }
 
     private boolean stopping;
@@ -680,6 +791,16 @@ public class MainActivity extends Activity implements Brain.Listener {
         }
         if (!canAsk(true)) return;
         tts.stop();
+        if (photoToo && detailed.isChecked()) {
+            afterRecording = () -> {
+                byte[] wav = lastWav;
+                status.setText("Снимаю, не отводите взгляд…");
+                afterPhoto = () -> ask(null, lastJpeg, wav);
+                takePhoto();
+            };
+            startRecord();
+            return;
+        }
         Runnable listen = () -> {
             byte[] jpeg = photoToo ? lastJpeg : null;
             afterRecording = () -> ask(null, jpeg, lastWav);
@@ -762,6 +883,13 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private void stopAnswer() {
         brain.cancel();
+        if (wifi != null || awaitingSsid) {
+            cancelDetailed();
+            send(0x44, 0x30, 0x01);
+            photoBusy = false;
+            afterPhoto = null;
+            status.setText("Отменено");
+        }
         sentence.setLength(0);
         if (tts != null) tts.stop();
     }
