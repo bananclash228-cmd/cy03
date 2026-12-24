@@ -71,6 +71,9 @@ public class MainActivity extends Activity implements Brain.Listener {
     private final Brain brain = new Brain(this);
     private final Cloud cloud = new Cloud(this);
     private boolean useCloud;
+    private BluetoothDevice lastDevice;
+    private android.os.PowerManager.WakeLock wakeLock;
+    private final Runnable retry = () -> connect();
     private final StringBuilder answer = new StringBuilder();
     private final StringBuilder sentence = new StringBuilder();
     private Runnable afterPhoto, afterRecording;
@@ -139,6 +142,9 @@ public class MainActivity extends Activity implements Brain.Listener {
         detailedMode = getPreferences(MODE_PRIVATE).getBoolean("detailed", false);
         useCloud = getPreferences(MODE_PRIVATE).getBoolean("cloud", false);
         cloud.key = getPreferences(MODE_PRIVATE).getString("key", "");
+        wakeLock = getSystemService(android.os.PowerManager.class)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "cy03:question");
+        wakeLock.setReferenceCounted(false);
         buildScreen();
         showHistory();
 
@@ -340,6 +346,19 @@ public class MainActivity extends Activity implements Brain.Listener {
         wakePhoto.setOnCheckedChangeListener((v, on) ->
                 getPreferences(MODE_PRIVATE).edit().putBoolean("wakePhoto", on).apply());
         page.addView(wakePhoto, spaced(-1, 0, 10));
+        CheckBox work = new CheckBox(this);
+        work.setText("Работать в фоне и с выключенным экраном");
+        work.setTextColor(ink());
+        work.setChecked(getPreferences(MODE_PRIVATE).getBoolean("background", true));
+        work.setOnCheckedChangeListener((v, on) -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("background", on).apply();
+            if (on) startWork();
+            else stopService(new Intent(this, KeepAlive.class));
+        });
+        page.addView(work, spaced(-1, 0, 10));
+        button(page, "Настройки Android для приложения", v -> startActivity(new Intent(
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getPackageName()))));
         heading(page, "Кто отвечает");
         CheckBox gemini = new CheckBox(this);
         gemini.setText("Gemini через интернет (вместо локальной модели)");
@@ -560,9 +579,12 @@ public class MainActivity extends Activity implements Brain.Listener {
         BluetoothAdapter adapter = manager.getAdapter();
         if (adapter == null || !adapter.isEnabled()) {
             status.setText("Включите Bluetooth");
+            main.removeCallbacks(retry);
+            main.postDelayed(retry, 10000);
             return;
         }
         close();
+        startWork();
         scanner = adapter.getBluetoothLeScanner();
         if (scanner == null) return;
         scanning = true;
@@ -575,6 +597,7 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        if (code != 1) return;
         for (int r : results) {
             if (r != PackageManager.PERMISSION_GRANTED) {
                 status.setText("Нет разрешения на Bluetooth");
@@ -587,7 +610,8 @@ public class MainActivity extends Activity implements Brain.Listener {
     private final Runnable scanTimeout = () -> {
         if (scanning) {
             stopScan();
-            status.setText("Очки не найдены. Закройте StarGlasses и попробуйте снова");
+            status.setText("Ищу очки. Закройте StarGlasses, если он открыт");
+            main.postDelayed(retry, 10000);
         }
     };
 
@@ -623,12 +647,14 @@ public class MainActivity extends Activity implements Brain.Listener {
         }
         if (!match) return;
         stopScan();
+        lastDevice = device;
         say("Найдены: " + name + " " + device.getAddress());
         status.setText("Подключаюсь…");
         gatt = device.connectGatt(this, false, callback, BluetoothDevice.TRANSPORT_LE);
     }
 
     private void close() {
+        main.removeCallbacks(retry);
         stopScan();
         if (gatt != null) {
             gatt.disconnect();
@@ -646,6 +672,33 @@ public class MainActivity extends Activity implements Brain.Listener {
         files.clear();
     }
 
+    /** Waits for the glasses to come back; no scanning needed, so it works with the screen off. */
+    private void reconnect() {
+        BluetoothAdapter adapter = getSystemService(BluetoothManager.class).getAdapter();
+        status.setText("Очки отключены, жду…");
+        if (lastDevice != null && adapter != null && adapter.isEnabled()) {
+            gatt = lastDevice.connectGatt(this, true, callback, BluetoothDevice.TRANSPORT_LE);
+        }
+        if (gatt == null) main.postDelayed(retry, 10000);
+    }
+
+    // ---------- Background ----------
+
+    private void startWork() {
+        if (!getPreferences(MODE_PRIVATE).getBoolean("background", true)) return;
+        try {
+            startForegroundService(new Intent(this, KeepAlive.class));
+        } catch (RuntimeException e) {
+            say("Фоновый режим не запустился: " + e);
+        }
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("askedNotify", false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("askedNotify", true).apply();
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2);
+        }
+    }
+
     private final BluetoothGattCallback callback = new BluetoothGattCallback() {
         @Override
         public void onConnectionStateChange(BluetoothGatt g, int code, int newState) {
@@ -656,8 +709,8 @@ public class MainActivity extends Activity implements Brain.Listener {
                     main.postDelayed(() -> discover(g), 3000);
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     say("Отключено, код " + code);
-                    status.setText("Отключено. Нажмите «Подключиться»");
                     close();
+                    reconnect();
                 }
             });
         }
@@ -1122,6 +1175,7 @@ public class MainActivity extends Activity implements Brain.Listener {
     private void wake() {
         ignoreWakeUntil = System.currentTimeMillis() + 3000;
         say("Сигнал от очков: голосовая активация");
+        wakeLock.acquire(120000);
         if (!canAsk(true)) {
             send(0x56, 0); // close the stream we are not going to use
             return;
@@ -1327,6 +1381,8 @@ public class MainActivity extends Activity implements Brain.Listener {
         close();
         brain.close();
         cloud.cancel();
+        stopService(new Intent(this, KeepAlive.class));
+        wakeLock.release();
         if (tts != null) tts.shutdown();
         if (player != null) player.release();
         super.onDestroy();
