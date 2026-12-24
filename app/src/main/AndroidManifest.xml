@@ -13,7 +13,7 @@
     <queries>
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
     </queries>
-    <application android:label="Мои очки" android:largeHeap="true" android:usesCleartextTraffic="true" android:theme="@android:style/Theme.DeviceDefault">
+    <application android:label="Мои очки" android:largeHeap="true" android:allowBackup="false" android:usesCleartextTraffic="true" android:theme="@android:style/Theme.DeviceDefault">
         <uses-native-library android:name="libvndksupport.so" android:required="false" />
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <activity android:name=".MainActivity" android:exported="true"

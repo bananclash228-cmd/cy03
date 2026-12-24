@@ -69,6 +69,8 @@ public class MainActivity extends Activity implements Brain.Listener {
     private static final String MODEL_NAME = "gemma-4-E2B-it.litertlm";
 
     private final Brain brain = new Brain(this);
+    private final Cloud cloud = new Cloud(this);
+    private boolean useCloud;
     private final StringBuilder answer = new StringBuilder();
     private final StringBuilder sentence = new StringBuilder();
     private Runnable afterPhoto, afterRecording;
@@ -135,6 +137,8 @@ public class MainActivity extends Activity implements Brain.Listener {
         }
         memory = new Memory(getSharedPreferences("memory", MODE_PRIVATE));
         detailedMode = getPreferences(MODE_PRIVATE).getBoolean("detailed", false);
+        useCloud = getPreferences(MODE_PRIVATE).getBoolean("cloud", false);
+        cloud.key = getPreferences(MODE_PRIVATE).getString("key", "");
         buildScreen();
         showHistory();
 
@@ -159,6 +163,10 @@ public class MainActivity extends Activity implements Brain.Listener {
                 ? checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 : checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
         if (permitted) connect();
+        if (useCloud) {
+            showModel();
+            return;
+        }
         if (getPreferences(MODE_PRIVATE).getBoolean("loading", false)) {
             modelStatus.setText("Прошлый запуск модели прервался. Загрузите её в настройках");
         } else if (modelFile().exists() && getPreferences(MODE_PRIVATE).getLong("download", -1) == -1) {
@@ -332,7 +340,41 @@ public class MainActivity extends Activity implements Brain.Listener {
         wakePhoto.setOnCheckedChangeListener((v, on) ->
                 getPreferences(MODE_PRIVATE).edit().putBoolean("wakePhoto", on).apply());
         page.addView(wakePhoto, spaced(-1, 0, 10));
-        heading(page, "Модель");
+        heading(page, "Кто отвечает");
+        CheckBox gemini = new CheckBox(this);
+        gemini.setText("Gemini через интернет (вместо локальной модели)");
+        gemini.setTextColor(ink());
+        gemini.setChecked(useCloud);
+        gemini.setOnCheckedChangeListener((v, on) -> {
+            stopAnswer();
+            useCloud = on;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("cloud", on).apply();
+            showModel();
+        });
+        page.addView(gemini, spaced(-1, 0, 6));
+        EditText keyField = new EditText(this);
+        keyField.setHint(cloud.key.isEmpty() ? "Вставьте ключ Gemini API" : "Ключ сохранён");
+        keyField.setTextColor(ink());
+        keyField.setHintTextColor(muted());
+        keyField.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        page.addView(keyField, spaced(-1, 0, 6));
+        button(page, "Сохранить ключ", v -> {
+            String value = keyField.getText().toString().trim();
+            if (value.isEmpty()) return;
+            cloud.key = value;
+            getPreferences(MODE_PRIVATE).edit().putString("key", value).apply();
+            keyField.setText("");
+            keyField.setHint("Ключ сохранён");
+            showModel();
+        });
+        button(page, "Удалить ключ", v -> {
+            cloud.key = "";
+            getPreferences(MODE_PRIVATE).edit().remove("key").apply();
+            keyField.setHint("Вставьте ключ Gemini API");
+            showModel();
+        });
+        heading(page, "Локальная модель");
         useGpu = new CheckBox(this);
         useGpu.setText("Ускорять на GPU (если вылетает, выключите)");
         useGpu.setTextColor(ink());
@@ -598,7 +640,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         main.removeCallbacks(photoTimeout);
         afterPhoto = afterRecording = null;
         cancelDetailed();
-        if (!brain.busy) thinking = false;
+        if (!modelBusy()) thinking = false;
         queue.clear();
         commands.clear();
         files.clear();
@@ -989,7 +1031,8 @@ public class MainActivity extends Activity implements Brain.Listener {
         public void run() {
             long id = getPreferences(MODE_PRIVATE).getLong("download", -1);
             if (id == -1) {
-                modelStatus.setText(modelFile().exists() ? "Модель скачана" : "Модель не скачана");
+                if (useCloud) showModel();
+                else modelStatus.setText(modelFile().exists() ? "Модель скачана" : "Модель не скачана");
                 return;
             }
             DownloadManager manager = getSystemService(DownloadManager.class);
@@ -1037,17 +1080,35 @@ public class MainActivity extends Activity implements Brain.Listener {
         brain.load(this, modelFile(), useGpu.isChecked());
     }
 
+    private boolean modelBusy() {
+        return useCloud ? cloud.busy : brain.busy;
+    }
+
+    private void showModel() {
+        if (useCloud) {
+            modelStatus.setText(cloud.key.isEmpty() ? "Gemini: нужен ключ" : "Отвечает Gemini");
+        } else {
+            modelStatus.setText(brain.ready ? "Модель готова"
+                    : modelFile().exists() ? "Локальная модель не загружена" : "Модель не скачана");
+        }
+    }
+
     @Override
     public void loaded(boolean ok, String info) {
         getPreferences(MODE_PRIVATE).edit().putBoolean("loading", false).apply();
         modelStatus.setText(ok ? "Модель готова" : "Модель не загрузилась, см. журнал");
+        if (useCloud) showModel();
         say(info);
     }
 
     // ---------- Questions ----------
 
     private boolean canAsk(boolean needsGlasses) {
-        if (!brain.ready) {
+        if (useCloud && cloud.key.isEmpty()) {
+            status.setText("Добавьте ключ Gemini в настройках");
+            return false;
+        }
+        if (!useCloud && !brain.ready) {
             status.setText("Модель ещё не готова");
             return false;
         }
@@ -1055,7 +1116,7 @@ public class MainActivity extends Activity implements Brain.Listener {
             status.setText("Сначала подключитесь к очкам");
             return false;
         }
-        return !thinking && !brain.busy && !recording && !photoBusy;
+        return !thinking && !modelBusy() && !recording && !photoBusy;
     }
 
     private void wake() {
@@ -1143,6 +1204,9 @@ public class MainActivity extends Activity implements Brain.Listener {
     private void ask(String text, byte[] jpeg, byte[] wav) {
         thinking = true;
         int number = ++questionNumber;
+        answer.setLength(0);
+        sentence.setLength(0);
+        answerView = null;
         askedAt = System.currentTimeMillis();
         Bitmap picture = jpeg == null ? null : lastBitmap;
         if (wav == null) {
@@ -1150,7 +1214,7 @@ public class MainActivity extends Activity implements Brain.Listener {
             return;
         }
         status.setText("Разбираю, что вы сказали…");
-        brain.transcribe(wav, heard -> {
+        Brain.Heard onHeard = heard -> {
             if (number != questionNumber) return;
             String said = heard.trim();
             say("Распознано: " + said);
@@ -1160,11 +1224,14 @@ public class MainActivity extends Activity implements Brain.Listener {
                 return;
             }
             respond(said, jpeg, picture);
-        });
+        };
+        if (useCloud) cloud.transcribe(wav, onHeard);
+        else brain.transcribe(wav, onHeard);
     }
 
     private void respond(String text, byte[] jpeg, Bitmap picture) {
         currentQuestion = text;
+        answerView = null;
         bubble(text, true, picture);
         Matcher remember = REMEMBER.matcher(text);
         if (jpeg == null && remember.matches()) {
@@ -1180,9 +1247,11 @@ public class MainActivity extends Activity implements Brain.Listener {
         answerView = bubble("…", false, null);
         status.setText("Думаю…");
         firstChunk = true;
-        brain.ask(text, jpeg, "Ты голосовой помощник в умных очках. Отвечай по-русски, коротко, "
+        String instruction = "Ты голосовой помощник в умных очках. Отвечай по-русски, коротко, "
                 + "1-3 предложения, без списков и значков. Фото с камеры может быть нечётким: "
-                + "не придумывай предметы, а если не уверен, так и скажи." + memory.forPrompt());
+                + "не придумывай предметы, а если не уверен, так и скажи." + memory.forPrompt();
+        if (useCloud) cloud.ask(text, jpeg, instruction);
+        else brain.ask(text, jpeg, instruction);
     }
 
     @Override
@@ -1213,7 +1282,11 @@ public class MainActivity extends Activity implements Brain.Listener {
         sentence.setLength(0);
         if (answer.length() > 0) memory.addTurn(currentQuestion, answer.toString());
         else if (answerView != null) answerView.setText("Не получилось ответить.");
-        status.setText(error == null ? "Готово" : "Ошибка ответа, отправьте журнал");
+        if (error != null && useCloud) {
+            if (answer.length() == 0) bubble(error, false, null);
+            speak("Не получилось получить ответ.");
+        }
+        status.setText(error == null ? "Готово" : useCloud ? error : "Ошибка ответа, отправьте журнал");
         say(error == null
                 ? "Ответ за " + (System.currentTimeMillis() - askedAt) / 1000.0 + " с: " + answer
                 : "Ошибка ответа: " + error);
@@ -1227,6 +1300,7 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private void stopAnswer() {
         brain.cancel();
+        cloud.cancel();
         questionNumber++;
         if (!brain.busy || answerView == null) thinking = false;
         afterPhoto = null;
@@ -1252,6 +1326,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         main.removeCallbacksAndMessages(null);
         close();
         brain.close();
+        cloud.cancel();
         if (tts != null) tts.shutdown();
         if (player != null) player.release();
         super.onDestroy();
