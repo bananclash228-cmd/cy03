@@ -6,8 +6,8 @@ android {
         applicationId 'ru.cy03.test'
         minSdk 26
         targetSdk 34
-        versionCode 3
-        versionName '0.3'
+        versionCode 4
+        versionName '0.4'
         ndk { abiFilters 'arm64-v8a' }
     }
     signingConfigs {
@@ -24,5 +24,5 @@ android {
     }
 }
 dependencies {
-    implementation 'com.google.ai.edge.litertlm:litertlm-android:0.16.1'
+    implementation 'com.google.ai.edge.litertlm:litertlm-android:0.19.1'
 }
