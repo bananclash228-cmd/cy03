@@ -12,10 +12,10 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: 21
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: '8.13'
       - run: gradle assembleDebug
       - run: gh release create "test-$GITHUB_RUN_NUMBER" app/build/outputs/apk/debug/app-debug.apk --title "CY03 тест $GITHUB_RUN_NUMBER" --notes "APK"
         env:

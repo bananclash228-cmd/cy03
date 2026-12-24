@@ -3,6 +3,12 @@ package ru.cy03.test;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.DownloadManager;
+import android.database.Cursor;
+import android.net.Uri;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import java.io.ByteArrayOutputStream;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
@@ -46,7 +52,22 @@ import java.util.UUID;
 
 @SuppressLint("MissingPermission")
 @SuppressWarnings("deprecation")
-public class MainActivity extends Activity {
+public class MainActivity extends Activity implements Brain.Listener {
+    private static final String MODEL_URL = "https://huggingface.co/litert-community/"
+            + "gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it.litertlm";
+    private static final String MODEL_NAME = "gemma-4-E2B-it.litertlm";
+
+    private final Brain brain = new Brain(this);
+    private final StringBuilder answer = new StringBuilder();
+    private final StringBuilder sentence = new StringBuilder();
+    private Runnable afterPhoto, afterRecording;
+    private byte[] lastJpeg, lastWav;
+    private EditText question;
+    private CheckBox withPhoto, useGpu;
+    private TextView answerView, modelStatus;
+    private long askedAt;
+    private final Runnable autoStop = () -> stopRecord();
+    private boolean firstChunk;
     private static final UUID SERVICE = uuid("aa12");
     private static final UUID WRITE = uuid("aa13");
     private static final UUID NOTIFY = uuid("aa14");
@@ -90,11 +111,32 @@ public class MainActivity extends Activity {
         status.setTextSize(18);
         status.setText("Не подключено");
         root.addView(status);
-        button(root, "1. Подключиться к очкам", v -> connect());
-        button(root, "2. Сделать фото", v -> takePhoto());
-        button(root, "3. Записать микрофон (5 сек)", v -> record());
-        button(root, "4. Прослушать запись", v -> play());
-        button(root, "5. Проверить озвучку", v -> speak());
+        button(root, "Подключиться к очкам", v -> connect());
+
+        modelStatus = new TextView(this);
+        root.addView(modelStatus);
+        button(root, "Скачать модель (2,6 ГБ, по Wi-Fi)", v -> download());
+        useGpu = new CheckBox(this);
+        useGpu.setText("Ускорять на GPU (если вылетает, выключите)");
+        root.addView(useGpu);
+        button(root, "Загрузить модель в память", v -> loadModel());
+
+        button(root, "🎤 Спросить голосом / стоп", v -> voiceQuestion(false));
+        button(root, "📷🎤 Фото + вопрос голосом / стоп", v -> voiceQuestion(true));
+        button(root, "👁 Что я вижу?", v -> lookAndDescribe());
+        question = new EditText(this);
+        question.setHint("Вопрос текстом");
+        root.addView(question);
+        withPhoto = new CheckBox(this);
+        withPhoto.setText("Приложить фото с очков");
+        root.addView(withPhoto);
+        button(root, "Спросить текстом", v -> textQuestion());
+        button(root, "⏹ Остановить ответ", v -> stopAnswer());
+        answerView = new TextView(this);
+        answerView.setTextSize(18);
+        answerView.setTextIsSelectable(true);
+        root.addView(answerView);
+        button(root, "Прослушать мой вопрос", v -> play());
         button(root, "Отправить журнал", v -> share());
 
         image = new ImageView(this);
@@ -119,6 +161,7 @@ public class MainActivity extends Activity {
             }
         });
         say("Телефон: " + Build.MODEL + ", Android " + Build.VERSION.RELEASE);
+        main.post(downloadPoll);
     }
 
     private void button(LinearLayout root, String text, View.OnClickListener action) {
@@ -234,6 +277,9 @@ public class MainActivity extends Activity {
             gatt = null;
         }
         ready = writing = recording = photoBusy = servicesRequested = false;
+        main.removeCallbacks(autoStop);
+        main.removeCallbacks(photoTimeout);
+        afterPhoto = afterRecording = null;
         queue.clear();
         commands.clear();
         files.clear();
@@ -413,18 +459,37 @@ public class MainActivity extends Activity {
         say("Фото: кусков " + photoChunks + ", байт " + photo.length
                 + (b == null ? ", не открылось" : ", " + b.getWidth() + "x" + b.getHeight()));
         image.setImageBitmap(b);
+        lastJpeg = null;
+        if (b != null) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            b.compress(Bitmap.CompressFormat.JPEG, 95, out);
+            lastJpeg = out.toByteArray();
+        }
+        Runnable next = afterPhoto;
+        afterPhoto = null;
+        if (next != null) {
+            if (lastJpeg != null) next.run();
+            else status.setText("Фото не получилось, попробуйте ещё раз");
+        }
     }
 
-    private void record() {
-        if (!ready || recording) return;
+    private boolean stopping;
+
+    private void startRecord() {
         voice.clear();
         recording = true;
-        status.setText("Говорите…");
+        stopping = false;
+        status.setText("Говорите… (нажмите ещё раз, чтобы закончить)");
         send(0x57, 0);
-        main.postDelayed(() -> {
-            send(0x56, 0);
-            main.postDelayed(this::finishRecording, 500);
-        }, 5000);
+        main.postDelayed(autoStop, 15000);
+    }
+
+    private void stopRecord() {
+        if (!recording || stopping) return;
+        stopping = true;
+        main.removeCallbacks(autoStop);
+        send(0x56, 0);
+        main.postDelayed(this::finishRecording, 500);
     }
 
     private File recordingFile() {
@@ -437,24 +502,35 @@ public class MainActivity extends Activity {
         int bytes = 0;
         for (byte[] p : voice) bytes += p.length;
         say("Микрофон: пакетов " + voice.size() + ", байт " + bytes);
+        lastWav = null;
+        Runnable next = afterRecording;
+        afterRecording = null;
         if (voice.isEmpty()) return;
-        say("Первый пакет: " + hex(voice.get(0)));
-        try (FileOutputStream out = new FileOutputStream(recordingFile())) {
-            Ogg.write(out, voice);
+        try {
+            try (FileOutputStream out = new FileOutputStream(recordingFile())) {
+                Ogg.write(out, voice);
+            }
+            lastWav = Audio.toWav(recordingFile());
         } catch (Exception e) {
             say("Ошибка записи: " + e);
+            return;
         }
+        if (next != null) next.run();
     }
 
     private void play() {
-        if (!recordingFile().exists()) {
-            say("Сначала сделайте запись");
+        if (lastWav == null) {
+            say("Сначала задайте вопрос голосом");
             return;
         }
         try {
+            File file = new File(getCacheDir(), "mic.wav");
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                out.write(lastWav);
+            }
             if (player != null) player.release();
             player = new MediaPlayer();
-            player.setDataSource(recordingFile().getAbsolutePath());
+            player.setDataSource(file.getAbsolutePath());
             player.prepare();
             player.start();
         } catch (Exception e) {
@@ -462,13 +538,197 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void speak() {
-        if (!ttsReady) {
-            say("Синтезатор речи не готов");
+    // ---------- Model ----------
+
+    private File modelFile() {
+        return new File(getExternalFilesDir(null), MODEL_NAME);
+    }
+
+    private void download() {
+        if (getPreferences(MODE_PRIVATE).getLong("download", -1) != -1) {
+            say("Модель уже скачивается");
             return;
         }
-        tts.speak("Привет! Если вы слышите это в очках, звук работает.",
-                TextToSpeech.QUEUE_FLUSH, null, "test");
+        if (modelFile().exists()) {
+            say("Модель уже скачана");
+            return;
+        }
+        if (getExternalFilesDir(null).getUsableSpace() < 3_500_000_000L) {
+            modelStatus.setText("Освободите хотя бы 3,5 ГБ памяти");
+            return;
+        }
+        DownloadManager.Request request = new DownloadManager.Request(Uri.parse(MODEL_URL))
+                .setTitle("Gemma 4 E2B")
+                .setAllowedOverMetered(false)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalFilesDir(this, null, MODEL_NAME);
+        long id = getSystemService(DownloadManager.class).enqueue(request);
+        getPreferences(MODE_PRIVATE).edit().putLong("download", id).apply();
+        main.removeCallbacks(downloadPoll);
+        main.post(downloadPoll);
+    }
+
+    private final Runnable downloadPoll = new Runnable() {
+        @Override
+        public void run() {
+            long id = getPreferences(MODE_PRIVATE).getLong("download", -1);
+            if (id == -1) {
+                modelStatus.setText(modelFile().exists() ? "Модель скачана" : "Модель не скачана");
+                return;
+            }
+            DownloadManager manager = getSystemService(DownloadManager.class);
+            try (Cursor c = manager.query(new DownloadManager.Query().setFilterById(id))) {
+                if (c == null || !c.moveToFirst()) {
+                    forget(manager, id, "Загрузка отменена");
+                    return;
+                }
+                int state = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                long done = c.getLong(c.getColumnIndexOrThrow(
+                        DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+                if (state == DownloadManager.STATUS_SUCCESSFUL) {
+                    getPreferences(MODE_PRIVATE).edit().remove("download").apply();
+                    modelStatus.setText("Модель скачана");
+                    return;
+                }
+                if (state == DownloadManager.STATUS_FAILED) {
+                    int reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
+                    forget(manager, id, "Ошибка загрузки " + reason);
+                    return;
+                }
+                modelStatus.setText("Скачано " + done / 1_000_000 + " МБ из ~2600"
+                        + (state == DownloadManager.STATUS_PAUSED ? " (пауза, нужен Wi-Fi)" : ""));
+            }
+            main.postDelayed(this, 2000);
+        }
+    };
+
+    private void forget(DownloadManager manager, long id, String text) {
+        manager.remove(id);
+        getPreferences(MODE_PRIVATE).edit().remove("download").apply();
+        modelStatus.setText(text);
+        say(text);
+    }
+
+    private void loadModel() {
+        if (getPreferences(MODE_PRIVATE).getLong("download", -1) != -1 || !modelFile().exists()) {
+            modelStatus.setText("Сначала дождитесь загрузки модели");
+            return;
+        }
+        if (brain.loading || brain.busy) return;
+        modelStatus.setText("Загружаю модель, это может занять минуту…");
+        brain.load(this, modelFile(), useGpu.isChecked());
+    }
+
+    @Override
+    public void loaded(boolean ok, String info) {
+        modelStatus.setText(info);
+        say(info);
+    }
+
+    // ---------- Questions ----------
+
+    private boolean canAsk(boolean needsGlasses) {
+        if (!brain.ready) {
+            status.setText("Сначала загрузите модель в память");
+            return false;
+        }
+        if (needsGlasses && !ready) {
+            status.setText("Сначала подключитесь к очкам");
+            return false;
+        }
+        return !brain.busy && !recording && !photoBusy;
+    }
+
+    private void voiceQuestion(boolean photoToo) {
+        if (recording) {
+            stopRecord();
+            return;
+        }
+        if (!canAsk(true)) return;
+        tts.stop();
+        Runnable listen = () -> {
+            byte[] jpeg = photoToo ? lastJpeg : null;
+            afterRecording = () -> ask(null, jpeg, lastWav);
+            startRecord();
+        };
+        if (photoToo) {
+            status.setText("Снимаю…");
+            afterPhoto = listen;
+            takePhoto();
+        } else {
+            listen.run();
+        }
+    }
+
+    private void lookAndDescribe() {
+        if (!canAsk(true)) return;
+        status.setText("Снимаю…");
+        afterPhoto = () -> ask("Что на этом фото? Опиши коротко.", lastJpeg, null);
+        takePhoto();
+    }
+
+    private void textQuestion() {
+        String text = question.getText().toString().trim();
+        if (text.isEmpty() || !canAsk(withPhoto.isChecked())) return;
+        if (withPhoto.isChecked()) {
+            status.setText("Снимаю…");
+            afterPhoto = () -> ask(text, lastJpeg, null);
+            takePhoto();
+        } else {
+            ask(text, null, null);
+        }
+    }
+
+    private void ask(String text, byte[] jpeg, byte[] wav) {
+        answer.setLength(0);
+        sentence.setLength(0);
+        answerView.setText("");
+        status.setText("Думаю…");
+        askedAt = System.currentTimeMillis();
+        firstChunk = true;
+        brain.ask(text, jpeg, wav);
+    }
+
+    @Override
+    public void chunk(String text) {
+        if (text.isEmpty()) return;
+        if (firstChunk) {
+            firstChunk = false;
+            say("Первые слова через " + (System.currentTimeMillis() - askedAt) / 1000.0 + " с");
+            status.setText("Отвечаю…");
+        }
+        answer.append(text);
+        answerView.setText(answer);
+        sentence.append(text.replace("*", "").replace("#", ""));
+        String t = sentence.toString();
+        int cut = Math.max(Math.max(t.lastIndexOf(". "), t.lastIndexOf('!')),
+                Math.max(t.lastIndexOf('?'), t.lastIndexOf('\n')));
+        if (cut >= 0) {
+            speak(t.substring(0, cut + 1));
+            sentence.delete(0, cut + 1);
+        }
+    }
+
+    @Override
+    public void finished(String error) {
+        speak(sentence.toString());
+        sentence.setLength(0);
+        status.setText(error == null ? "Готово" : "Ошибка ответа, отправьте журнал");
+        say(error == null
+                ? "Ответ за " + (System.currentTimeMillis() - askedAt) / 1000.0 + " с: " + answer
+                : "Ошибка ответа: " + error);
+    }
+
+    private void speak(String text) {
+        if (ttsReady && !text.trim().isEmpty()) {
+            tts.speak(text, TextToSpeech.QUEUE_ADD, null, "answer");
+        }
+    }
+
+    private void stopAnswer() {
+        brain.cancel();
+        sentence.setLength(0);
+        if (tts != null) tts.stop();
     }
 
     private void share() {
@@ -481,6 +741,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         main.removeCallbacksAndMessages(null);
         close();
+        brain.close();
         if (tts != null) tts.shutdown();
         if (player != null) player.release();
         super.onDestroy();
