@@ -5,6 +5,7 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
+import android.net.Uri;
 import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Handler;
 import android.os.Looper;
@@ -18,7 +19,7 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
-/** Joins the glasses' own Wi-Fi and downloads the newest photo. Nothing is deleted. */
+/** Joins the glasses' own Wi-Fi and downloads the newest photo or copies new files to the album. */
 final class WifiPhoto {
     interface Listener {
         void note(String text);
@@ -35,6 +36,9 @@ final class WifiPhoto {
     /** When set, all new files are copied into the album instead of fetching the newest photo. */
     Album album;
     int saved;
+    /** Set only when the newest photo is the one just taken for the AI: it is then removed from the glasses. */
+    volatile boolean deleteTaken;
+    volatile boolean deleted;
     private int attempts;
 
     WifiPhoto(Context context, Listener listener) {
@@ -91,6 +95,7 @@ final class WifiPhoto {
                     String list = new String(get(network, host, "/app/getfilelist"), "UTF-8");
                     String name = newest(list);
                     if (name != null) photo = get(network, host, "/" + name);
+                    if (photo != null && deleteTaken && !finished) deleted = delete(network, host, name);
                     if (photo != null) break;
                 } catch (Exception e) {
                     error = e.toString();
@@ -110,6 +115,17 @@ final class WifiPhoto {
             if (result == null) listener.note("Не удалось скачать: " + reason);
             finish(result);
         });
+    }
+
+    /** Removes that one file (the same request the stock app uses) and checks the list again. */
+    private static boolean delete(Network network, String host, String name) {
+        try {
+            get(network, host, "/app/deletefile?file=" + Uri.encode(name, "/"));
+            return !new String(get(network, host, "/app/getfilelist"), "UTF-8").replace("\\/", "/")
+                    .contains("\"" + name + "\"");
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** Photo names are timestamps (EVENT/20260719184934739.jpg): the largest is the newest. */

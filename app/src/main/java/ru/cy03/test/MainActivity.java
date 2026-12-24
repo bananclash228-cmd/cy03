@@ -74,6 +74,8 @@ public class MainActivity extends Activity implements Brain.Listener {
     private Album album;
     private AlbumScreen albumScreen;
     private int glassesCount = -1;
+    /** File count before the AI photo, to be sure the shot really was stored. */
+    private int countBeforeShot = -1;
     private final Runnable autoSync = () -> startSync(false);
     private BluetoothDevice lastDevice;
     private android.os.PowerManager.WakeLock wakeLock;
@@ -911,9 +913,13 @@ public class MainActivity extends Activity implements Brain.Listener {
         lastBitmap = null;
         status.setText("Подробное фото, это долго…");
         speak("Снимаю подробное фото, подождите.");
+        countBeforeShot = glassesCount;
         send(0x22, 0x30); // stored on the glasses, full resolution
+        main.postDelayed(askCount, 1800);
         main.postDelayed(openWifi, 2500);
     }
+
+    private final Runnable askCount = () -> send(0x40);
 
     private final Runnable openWifi = () -> {
         awaitingSsid = true;
@@ -946,12 +952,16 @@ public class MainActivity extends Activity implements Brain.Listener {
         });
         if (syncing) wifi.album = album;
         // The access point needs a while to appear after the command.
-        main.postDelayed(joinWifi = () -> wifi.join(ssid), 12000);
+        main.postDelayed(joinWifi = () -> {
+            wifi.deleteTaken = !syncing && countBeforeShot >= 0 && glassesCount > countBeforeShot;
+            wifi.join(ssid);
+        }, 12000);
     }
 
     private Runnable joinWifi;
 
     private void cancelDetailed() {
+        main.removeCallbacks(askCount);
         main.removeCallbacks(openWifi);
         main.removeCallbacks(ssidTimeout);
         if (joinWifi != null) main.removeCallbacks(joinWifi);
@@ -961,8 +971,12 @@ public class MainActivity extends Activity implements Brain.Listener {
     }
 
     private void finishDetailed(byte[] jpeg) {
+        boolean deleted = wifi != null && wifi.deleted;
         cancelDetailed();
-        send(0x44, 0x30, 0x01); // close the session, keep the files on the glasses
+        send(0x44, 0x30, 0x01); // close the session; this value never wipes the glasses
+        if (deleted) main.removeCallbacks(autoSync); // nothing new is left from this shot
+        send(0x40);
+        if (jpeg != null) say(deleted ? "Фото для ИИ удалено с очков" : "Фото для ИИ осталось на очках");
         photoBusy = false;
         Bitmap b = null;
         if (jpeg != null) {
