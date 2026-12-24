@@ -63,7 +63,8 @@ public class MainActivity extends Activity implements Brain.Listener {
     private Runnable afterPhoto, afterRecording;
     private byte[] lastJpeg, lastWav;
     private EditText question;
-    private CheckBox withPhoto, useGpu;
+    private CheckBox withPhoto, useGpu, wakePhoto;
+    private long ignoreWakeUntil;
     private TextView answerView, modelStatus;
     private long askedAt;
     private final Runnable autoStop = () -> stopRecord();
@@ -121,6 +122,9 @@ public class MainActivity extends Activity implements Brain.Listener {
         root.addView(useGpu);
         button(root, "Загрузить модель в память", v -> loadModel());
 
+        wakePhoto = new CheckBox(this);
+        wakePhoto.setText("По «Hey Star» ещё и делать фото");
+        root.addView(wakePhoto);
         button(root, "🎤 Спросить голосом / стоп", v -> voiceQuestion(false));
         button(root, "📷🎤 Фото + вопрос голосом / стоп", v -> voiceQuestion(true));
         button(root, "👁 Что я вижу?", v -> lookAndDescribe());
@@ -408,10 +412,13 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private void onCommand(int cmd, byte[] p) {
         if (cmd == 0x46) {
+            // The glasses start the microphone stream themselves after the wake word.
+            if (!recording && System.currentTimeMillis() > ignoreWakeUntil) wake();
             if (recording) voice.add(p);
             return;
         }
         say(String.format("← %02x: %s", cmd, hex(p)));
+        if (cmd == 0x97 && !recording) wake();
         if (cmd == 0x17 && p.length >= 2) {
             status.setText("Подключено, заряд " + ((p[0] & 0x0F) * 10 + (p[1] & 0x0F)) + "%");
         }
@@ -490,6 +497,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         main.removeCallbacks(autoStop);
         send(0x56, 0);
         main.postDelayed(this::finishRecording, 500);
+        ignoreWakeUntil = System.currentTimeMillis() + 3000;
     }
 
     private File recordingFile() {
@@ -637,6 +645,32 @@ public class MainActivity extends Activity implements Brain.Listener {
             return false;
         }
         return !brain.busy && !recording && !photoBusy;
+    }
+
+    private void wake() {
+        ignoreWakeUntil = System.currentTimeMillis() + 3000;
+        say("Сигнал от очков: голосовая активация");
+        if (!canAsk(true)) {
+            send(0x56, 0); // close the stream we are not going to use
+            return;
+        }
+        tts.stop();
+        boolean photoToo = wakePhoto.isChecked();
+        afterRecording = () -> {
+            byte[] wav = lastWav;
+            if (photoToo) {
+                status.setText("Снимаю…");
+                afterPhoto = () -> ask(null, lastJpeg, wav);
+                takePhoto();
+            } else {
+                ask(null, null, wav);
+            }
+        };
+        voice.clear();
+        recording = true;
+        stopping = false;
+        status.setText("Слушаю…");
+        main.postDelayed(autoStop, 6000);
     }
 
     private void voiceQuestion(boolean photoToo) {
