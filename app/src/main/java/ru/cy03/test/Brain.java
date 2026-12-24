@@ -30,6 +30,10 @@ final class Brain {
         void finished(String error);
     }
 
+    interface Heard {
+        void text(String text);
+    }
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Listener listener;
@@ -73,51 +77,72 @@ final class Brain {
         });
     }
 
-    /** Any of text, jpeg, wav may be null. Every question starts a fresh conversation. */
-    void ask(String text, byte[] jpeg, byte[] wav) {
-        if (!ready || busy) return;
+    /** Writes down what was said. The result is empty if that failed. */
+    void transcribe(byte[] wav, Heard heard) {
+        if (!ready || busy) {
+            heard.text("");
+            return;
+        }
         busy = true;
+        List<Content> parts = new ArrayList<>();
+        parts.add(new Content.AudioBytes(wav));
+        parts.add(new Content.Text("Запиши дословно, что сказано на этой записи. "
+                + "Выведи только эти слова, без пояснений."));
+        StringBuilder result = new StringBuilder();
+        run(null, parts, 0.0, result::append, error -> {
+            busy = false;
+            heard.text(error == null ? result.toString() : "");
+        });
+    }
+
+    /** jpeg may be null. Every question starts a fresh conversation; memory is in the instruction. */
+    void ask(String text, byte[] jpeg, String instruction) {
+        if (!ready || busy) {
+            listener.finished("модель занята");
+            return;
+        }
+        busy = true;
+        List<Content> parts = new ArrayList<>();
+        if (jpeg != null) parts.add(new Content.ImageBytes(jpeg));
+        parts.add(new Content.Text(text));
+        run(instruction, parts, 0.2, listener::chunk, error -> {
+            busy = false;
+            listener.finished(error);
+        });
+    }
+
+    private interface End {
+        void end(String error);
+    }
+
+    private void run(String instruction, List<Content> parts, double temperature, Heard piece, End end) {
         worker.execute(() -> {
             try {
                 if (conversation != null) conversation.close();
-                conversation = engine.createConversation(new ConversationConfig(Contents.Companion.of(
-                        "Ты голосовой помощник в умных очках. Отвечай по-русски, коротко, "
-                        + "1-3 предложения, без списков и значков. Аудиозапись — это вопрос "
-                        + "пользователя: ответь на него. Фото с камеры маленькое и нечёткое: "
-                        + "не придумывай предметы, а если не уверен, так и скажи."),
+                conversation = engine.createConversation(new ConversationConfig(
+                        instruction == null ? null : Contents.Companion.of(instruction),
                         Collections.emptyList(), Collections.emptyList(),
-                        new SamplerConfig(40, 0.95, 0.2, 0)));
-                List<Content> parts = new ArrayList<>();
-                if (jpeg != null) parts.add(new Content.ImageBytes(jpeg));
-                if (wav != null) parts.add(new Content.AudioBytes(wav));
-                if (text != null) parts.add(new Content.Text(text));
+                        new SamplerConfig(40, 0.95, temperature, 0)));
                 conversation.sendMessageAsync(Contents.Companion.of(parts), new MessageCallback() {
                     @Override
                     public void onMessage(Message message) {
-                        String piece = message.toString();
-                        main.post(() -> listener.chunk(piece));
+                        String value = message.toString();
+                        main.post(() -> piece.text(value));
                     }
 
                     @Override
                     public void onDone() {
-                        done(null);
+                        main.post(() -> end.end(null));
                     }
 
                     @Override
                     public void onError(Throwable error) {
-                        done(String.valueOf(error));
+                        main.post(() -> end.end(String.valueOf(error)));
                     }
                 });
             } catch (Throwable e) {
-                done(String.valueOf(e));
+                main.post(() -> end.end(String.valueOf(e)));
             }
-        });
-    }
-
-    private void done(String error) {
-        main.post(() -> {
-            busy = false;
-            listener.finished(error);
         });
     }
 

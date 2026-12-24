@@ -7,8 +7,6 @@ import android.app.DownloadManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.widget.CheckBox;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.net.wifi.WifiManager;
 import android.widget.EditText;
 import java.io.ByteArrayOutputStream;
@@ -43,6 +41,16 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.app.AlertDialog;
+import android.content.res.Configuration;
+import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -66,9 +74,16 @@ public class MainActivity extends Activity implements Brain.Listener {
     private Runnable afterPhoto, afterRecording;
     private byte[] lastJpeg, lastWav;
     private EditText question;
-    private CheckBox withPhoto, useGpu, wakePhoto;
+    private CheckBox useGpu, wakePhoto;
+    private boolean attachPhoto, detailedMode, thinking, dark;
+    private int questionNumber;
+    private String currentQuestion;
+    private Bitmap lastBitmap;
+    private Memory memory;
+    private LinearLayout messages, memoryList;
+    private ScrollView chat, settings, memoryScreen;
+    private TextView mainButton, photoChip, modeChip, hint;
     private long ignoreWakeUntil, photoStarted;
-    private RadioButton detailed;
     private WifiPhoto wifi;
     private boolean awaitingSsid;
     private TextView answerView, modelStatus;
@@ -99,78 +114,29 @@ public class MainActivity extends Activity implements Brain.Listener {
     private byte[] photo = new byte[0];
     private int photoChunks;
 
-    private TextView status, logView;
-    private ImageView image;
+    private TextView status;
     private TextToSpeech tts;
     private boolean ttsReady;
     private MediaPlayer player;
 
     @Override
     protected void onCreate(Bundle state) {
+        dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        setTheme(dark ? android.R.style.Theme_DeviceDefault_NoActionBar
+                : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
-        root.setPadding(pad, pad, pad, pad);
-
-        status = new TextView(this);
-        status.setTextSize(18);
-        status.setText("Не подключено");
-        root.addView(status);
-        button(root, "Подключиться к очкам", v -> connect());
-
-        modelStatus = new TextView(this);
-        root.addView(modelStatus);
-        button(root, "Скачать модель (2,6 ГБ, по Wi-Fi)", v -> download());
-        useGpu = new CheckBox(this);
-        useGpu.setText("Ускорять на GPU (если вылетает, выключите)");
-        root.addView(useGpu);
-        button(root, "Загрузить модель в память", v -> loadModel());
-
-        RadioGroup modes = new RadioGroup(this);
-        RadioButton fast = new RadioButton(this);
-        fast.setText("Быстрое фото (несколько секунд)");
-        fast.setId(View.generateViewId());
-        detailed = new RadioButton(this);
-        detailed.setText("Подробное фото по Wi-Fi (дольше)");
-        detailed.setId(View.generateViewId());
-        modes.addView(fast);
-        modes.addView(detailed);
-        modes.check(fast.getId());
-        root.addView(modes);
-        wakePhoto = new CheckBox(this);
-        wakePhoto.setText("По «Hey Star» ещё и делать фото");
-        root.addView(wakePhoto);
-        button(root, "🎤 Спросить голосом / стоп", v -> voiceQuestion(false));
-        button(root, "📷🎤 Фото + вопрос голосом / стоп", v -> voiceQuestion(true));
-        button(root, "👁 Что я вижу?", v -> lookAndDescribe());
-        question = new EditText(this);
-        question.setHint("Вопрос текстом");
-        root.addView(question);
-        withPhoto = new CheckBox(this);
-        withPhoto.setText("Приложить фото с очков");
-        root.addView(withPhoto);
-        button(root, "Спросить текстом", v -> textQuestion());
-        button(root, "⏹ Остановить ответ", v -> stopAnswer());
-        answerView = new TextView(this);
-        answerView.setTextSize(18);
-        answerView.setTextIsSelectable(true);
-        root.addView(answerView);
-        button(root, "Прослушать мой вопрос", v -> play());
-        button(root, "Отправить журнал", v -> share());
-
-        image = new ImageView(this);
-        image.setAdjustViewBounds(true);
-        root.addView(image, new LinearLayout.LayoutParams(-1, -2));
-        logView = new TextView(this);
-        logView.setTextSize(11);
-        logView.setTextIsSelectable(true);
-        root.addView(logView);
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(root);
-        setContentView(scroll);
+        getWindow().setStatusBarColor(background());
+        getWindow().setNavigationBarColor(background());
+        if (!dark) {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
+        memory = new Memory(getSharedPreferences("memory", MODE_PRIVATE));
+        detailedMode = getPreferences(MODE_PRIVATE).getBoolean("detailed", false);
+        buildScreen();
+        showHistory();
 
         tts = new TextToSpeech(this, code -> {
             ttsReady = code == TextToSpeech.SUCCESS;
@@ -183,20 +149,350 @@ public class MainActivity extends Activity implements Brain.Listener {
         });
         say("Телефон: " + Build.MODEL + ", Android " + Build.VERSION.RELEASE);
         main.post(downloadPoll);
+        main.post(ticker);
+        autoStart();
     }
 
-    private void button(LinearLayout root, String text, View.OnClickListener action) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setAllCaps(false);
-        b.setOnClickListener(action);
-        root.addView(b, new LinearLayout.LayoutParams(-1, -2));
+    /** Connect and load the model without extra taps, when that is safe. */
+    private void autoStart() {
+        boolean permitted = Build.VERSION.SDK_INT < 31
+                ? checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                : checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
+        if (permitted) connect();
+        if (getPreferences(MODE_PRIVATE).getBoolean("loading", false)) {
+            modelStatus.setText("Прошлый запуск модели прервался. Загрузите её в настройках");
+        } else if (modelFile().exists() && getPreferences(MODE_PRIVATE).getLong("download", -1) == -1) {
+            loadModel();
+        }
     }
 
-    private void say(String s) {
+    // ---------- Screen ----------
+
+    private int background() { return dark ? 0xFF262624 : 0xFFFAF9F5; }
+    private int surface() { return dark ? 0xFF30302E : 0xFFFFFFFF; }
+    private int soft() { return dark ? 0xFF3D3D3A : 0xFFF0EEE6; }
+    private int ink() { return dark ? 0xFFFAF9F5 : 0xFF1F1E1D; }
+    private int muted() { return dark ? 0xFFA6A39A : 0xFF73726C; }
+    private int line() { return dark ? 0xFF454540 : 0xFFE5E3DA; }
+    private int accent() { return dark ? 0xFFD97757 : 0xFFC96442; }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable shape(int color, int radius, int border) {
+        GradientDrawable d = new GradientDrawable(); // one solid colour, no gradient
+        d.setColor(color);
+        d.setCornerRadius(dp(radius));
+        if (border != 0) d.setStroke(dp(1), border);
+        return d;
+    }
+
+    private TextView text(String value, int size, int color) {
+        TextView t = new TextView(this);
+        t.setText(value);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        return t;
+    }
+
+    private TextView chip(String label, View.OnClickListener action) {
+        TextView t = text(label, 14, ink());
+        t.setPadding(dp(14), dp(9), dp(14), dp(9));
+        t.setBackground(shape(surface(), 20, line()));
+        t.setOnClickListener(action);
+        return t;
+    }
+
+    private LinearLayout column(int padding) {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setPadding(dp(padding), dp(padding), dp(padding), dp(padding));
+        return l;
+    }
+
+    private LinearLayout.LayoutParams spaced(int width, int left, int top) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(width, -2);
+        p.setMargins(dp(left), dp(top), 0, 0);
+        return p;
+    }
+
+    private void button(LinearLayout parent, String label, View.OnClickListener action) {
+        TextView t = chip(label, action);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(14), dp(13), dp(14), dp(13));
+        t.setBackground(shape(surface(), 12, line()));
+        parent.addView(t, spaced(-1, 0, 10));
+    }
+
+    private void heading(LinearLayout parent, String label) {
+        parent.addView(text(label, 13, muted()), spaced(-1, 0, 22));
+    }
+
+    private void buildScreen() {
+        LinearLayout root = column(0);
+        root.setBackgroundColor(background());
+
+        LinearLayout header = new LinearLayout(this);
+        header.setPadding(dp(16), dp(10), dp(12), dp(10));
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout titles = column(0);
+        titles.addView(text("Мои очки", 20, ink()));
+        status = text("Очки не подключены", 13, muted());
+        titles.addView(status);
+        modelStatus = text("", 13, muted());
+        titles.addView(modelStatus);
+        header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
+        header.addView(chip("Память", v -> open(memoryScreen)), spaced(-2, 8, 0));
+        header.addView(chip("Настройки", v -> open(settings)), spaced(-2, 8, 0));
+        root.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        FrameLayout content = new FrameLayout(this);
+        chat = new ScrollView(this);
+        messages = column(16);
+        hint = text("Скажите «Hey Star» или нажмите на микрофон.\n\n"
+                + "Скажите «запомни, что…», и я это сохраню.", 17, muted());
+        hint.setGravity(Gravity.CENTER);
+        messages.addView(hint, spaced(-1, 0, 60));
+        chat.addView(messages);
+        content.addView(chat, new FrameLayout.LayoutParams(-1, -1));
+        settings = buildSettings();
+        content.addView(settings, new FrameLayout.LayoutParams(-1, -1));
+        memoryScreen = new ScrollView(this);
+        memoryList = column(16);
+        memoryScreen.addView(memoryList);
+        memoryScreen.setBackgroundColor(background());
+        memoryScreen.setVisibility(View.GONE);
+        content.addView(memoryScreen, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout chips = new LinearLayout(this);
+        chips.setPadding(dp(12), 0, dp(12), 0);
+        chips.addView(chip("Что я вижу?", v -> {
+            open(null);
+            lookAndDescribe();
+        }), spaced(-2, 0, 0));
+        modeChip = chip("", v -> {
+            detailedMode = !detailedMode;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("detailed", detailedMode).apply();
+            showToggles();
+        });
+        chips.addView(modeChip, spaced(-2, 8, 0));
+        root.addView(chips, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout input = column(8);
+        input.setBackground(shape(surface(), 24, line()));
+        question = new EditText(this);
+        question.setHint("Спросите что-нибудь…");
+        question.setHintTextColor(muted());
+        question.setTextColor(ink());
+        question.setBackground(null);
+        question.setMaxLines(4);
+        question.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override
+            public void afterTextChanged(Editable s) {
+                showButton();
+            }
+        });
+        input.addView(question, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        photoChip = chip("", v -> {
+            attachPhoto = !attachPhoto;
+            showToggles();
+        });
+        row.addView(photoChip);
+        row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        mainButton = text("", 20, 0xFFFFFFFF);
+        mainButton.setGravity(Gravity.CENTER);
+        mainButton.setOnClickListener(v -> pressMain());
+        row.addView(mainButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        input.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(-1, -2);
+        ip.setMargins(dp(12), dp(10), dp(12), dp(12));
+        root.addView(input, ip);
+
+        showToggles();
+        showButton();
+        setContentView(root);
+    }
+
+    private ScrollView buildSettings() {
+        LinearLayout page = column(16);
+        heading(page, "Очки");
+        button(page, "Подключиться заново", v -> connect());
+        wakePhoto = new CheckBox(this);
+        wakePhoto.setText("По «Hey Star» ещё и делать фото");
+        wakePhoto.setTextColor(ink());
+        wakePhoto.setChecked(getPreferences(MODE_PRIVATE).getBoolean("wakePhoto", false));
+        wakePhoto.setOnCheckedChangeListener((v, on) ->
+                getPreferences(MODE_PRIVATE).edit().putBoolean("wakePhoto", on).apply());
+        page.addView(wakePhoto, spaced(-1, 0, 10));
+        heading(page, "Модель");
+        useGpu = new CheckBox(this);
+        useGpu.setText("Ускорять на GPU (если вылетает, выключите)");
+        useGpu.setTextColor(ink());
+        useGpu.setChecked(getPreferences(MODE_PRIVATE).getBoolean("gpu", false));
+        page.addView(useGpu, spaced(-1, 0, 6));
+        button(page, "Загрузить модель", v -> loadModel());
+        button(page, "Скачать модель (2,6 ГБ)", v -> download());
+        heading(page, "Проверка");
+        button(page, "Проверить звук", v -> speak("Звук работает."));
+        button(page, "Прослушать мой вопрос", v -> play());
+        button(page, "Отправить журнал", v -> share());
+        button(page, "Назад к чату", v -> open(null));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(page);
+        scroll.setBackgroundColor(background());
+        scroll.setVisibility(View.GONE);
+        return scroll;
+    }
+
+    private void open(View panel) {
+        settings.setVisibility(panel == settings ? View.VISIBLE : View.GONE);
+        memoryScreen.setVisibility(panel == memoryScreen ? View.VISIBLE : View.GONE);
+        if (panel == memoryScreen) showMemory();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (settings.getVisibility() == View.VISIBLE || memoryScreen.getVisibility() == View.VISIBLE) {
+            open(null);
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    private void showMemory() {
+        memoryList.removeAllViews();
+        memoryList.addView(text("Что я о вас помню", 18, ink()));
+        if (memory.facts.isEmpty()) {
+            memoryList.addView(text("Пока ничего. Скажите «запомни, что…» или добавьте ниже.", 15, muted()),
+                    spaced(-1, 0, 10));
+        }
+        for (int i = 0; i < memory.facts.size(); i++) {
+            int index = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.addView(text(memory.facts.get(i), 16, ink()), new LinearLayout.LayoutParams(0, -2, 1));
+            row.addView(chip("Удалить", v -> {
+                memory.facts.remove(index);
+                memory.save();
+                showMemory();
+            }), spaced(-2, 8, 0));
+            memoryList.addView(row, spaced(-1, 0, 12));
+        }
+        EditText add = new EditText(this);
+        add.setHint("Например: меня зовут Саша");
+        add.setTextColor(ink());
+        add.setHintTextColor(muted());
+        memoryList.addView(add, spaced(-1, 0, 16));
+        button(memoryList, "Добавить", v -> {
+            String fact = add.getText().toString().trim();
+            if (fact.isEmpty()) return;
+            memory.addFact(fact);
+            showMemory();
+        });
+        button(memoryList, "Очистить разговор", v -> confirm("Очистить разговор?", () -> {
+            memory.turns.clear();
+            memory.save();
+            showHistory();
+            open(null);
+        }));
+        button(memoryList, "Забыть всё обо мне", v -> confirm("Удалить всё, что я запомнил?", () -> {
+            memory.facts.clear();
+            memory.save();
+            showMemory();
+        }));
+        button(memoryList, "Назад к чату", v -> open(null));
+    }
+
+    private void confirm(String title, Runnable yes) {
+        new AlertDialog.Builder(this).setTitle(title)
+                .setPositiveButton("Да", (d, w) -> yes.run())
+                .setNegativeButton("Отмена", null).show();
+    }
+
+    private void showToggles() {
+        modeChip.setText(detailedMode ? "Фото: подробное" : "Фото: быстрое");
+        photoChip.setText(attachPhoto ? "✓ С фото" : "+ Фото");
+        photoChip.setBackground(shape(attachPhoto ? soft() : surface(), 20, attachPhoto ? accent() : line()));
+    }
+
+    private boolean working() {
+        return recording || photoBusy || thinking || (tts != null && tts.isSpeaking());
+    }
+
+    private void showButton() {
+        if (mainButton == null) return;
+        boolean typed = question.getText().toString().trim().length() > 0;
+        mainButton.setText(working() ? "■" : typed ? "↑" : "🎤");
+        mainButton.setBackground(shape(recording ? 0xFFB3261E : accent(), 24, 0));
+    }
+
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            showButton();
+            main.postDelayed(this, 300);
+        }
+    };
+
+    private void pressMain() {
+        open(null);
+        if (recording) stopRecord();
+        else if (working()) stopAnswer();
+        else if (question.getText().toString().trim().length() > 0) textQuestion();
+        else voiceQuestion(attachPhoto);
+    }
+
+    /** Adds a message to the chat and returns its text view, so that an answer can grow in it. */
+    private TextView bubble(String value, boolean mine, Bitmap picture) {
+        hint.setVisibility(View.GONE);
+        LinearLayout box = column(0);
+        if (mine) {
+            box.setPadding(dp(14), dp(10), dp(14), dp(10));
+            box.setBackground(shape(soft(), 18, 0));
+        }
+        if (picture != null) {
+            android.widget.ImageView view = new android.widget.ImageView(this);
+            view.setImageBitmap(picture);
+            view.setAdjustViewBounds(true);
+            box.addView(view, new LinearLayout.LayoutParams(dp(220), -2));
+        }
+        TextView t = text(value, 17, ink());
+        t.setTextIsSelectable(true);
+        t.setMaxWidth(dp(mine ? 280 : 360));
+        box.addView(t);
+        LinearLayout.LayoutParams p = spaced(-2, 0, 14);
+        p.gravity = mine ? Gravity.END : Gravity.START;
+        messages.addView(box, p);
+        scrollDown();
+        return t;
+    }
+
+    private void scrollDown() {
+        chat.post(() -> chat.fullScroll(View.FOCUS_DOWN));
+    }
+
+    private void showHistory() {
+        messages.removeAllViews();
+        messages.addView(hint, spaced(-1, 0, 60));
+        hint.setVisibility(View.VISIBLE);
+        answerView = null;
+        for (Memory.Turn turn : memory.turns) {
+            bubble(turn.question, true, null);
+            bubble(turn.answer, false, null);
+        }
+    }
+
+    private void say(String s) { // diagnostic log, sent with "Отправить журнал"
         log.append(s).append('\n');
         if (log.length() > 60000) log.delete(0, log.length() - 50000);
-        logView.setText(log.length() > 6000 ? log.substring(log.length() - 6000) : log);
     }
 
     private static String hex(byte[] data) {
@@ -302,6 +598,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         main.removeCallbacks(photoTimeout);
         afterPhoto = afterRecording = null;
         cancelDetailed();
+        if (!brain.busy) thinking = false;
         queue.clear();
         commands.clear();
         files.clear();
@@ -486,7 +783,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         }
         photoBusy = true;
         photoStarted = System.currentTimeMillis();
-        image.setImageDrawable(null);
+        lastBitmap = null;
         status.setText("Подробное фото, это долго…");
         speak("Снимаю подробное фото, подождите.");
         send(0x22, 0x30); // stored on the glasses, full resolution
@@ -552,7 +849,7 @@ public class MainActivity extends Activity implements Brain.Listener {
     }
 
     private void usePhoto(Bitmap b) {
-        image.setImageBitmap(b);
+        lastBitmap = b;
         lastJpeg = null;
         if (b != null) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -569,7 +866,7 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private void takePhoto() {
         if (!ready || photoBusy) return;
-        if (detailed.isChecked()) {
+        if (detailedMode) {
             takeDetailedPhoto();
             return;
         }
@@ -577,7 +874,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         photo = new byte[0];
         photoChunks = 0;
         files.clear();
-        image.setImageDrawable(null);
+        lastBitmap = null;
         send(0x22, 0x31); // preview only, nothing is stored on the glasses
         main.postDelayed(photoTimeout, 12000);
     }
@@ -735,12 +1032,15 @@ public class MainActivity extends Activity implements Brain.Listener {
         }
         if (brain.loading || brain.busy) return;
         modelStatus.setText("Загружаю модель, это может занять минуту…");
+        getPreferences(MODE_PRIVATE).edit()
+                .putBoolean("gpu", useGpu.isChecked()).putBoolean("loading", true).commit();
         brain.load(this, modelFile(), useGpu.isChecked());
     }
 
     @Override
     public void loaded(boolean ok, String info) {
-        modelStatus.setText(info);
+        getPreferences(MODE_PRIVATE).edit().putBoolean("loading", false).apply();
+        modelStatus.setText(ok ? "Модель готова" : "Модель не загрузилась, см. журнал");
         say(info);
     }
 
@@ -748,14 +1048,14 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private boolean canAsk(boolean needsGlasses) {
         if (!brain.ready) {
-            status.setText("Сначала загрузите модель в память");
+            status.setText("Модель ещё не готова");
             return false;
         }
         if (needsGlasses && !ready) {
             status.setText("Сначала подключитесь к очкам");
             return false;
         }
-        return !brain.busy && !recording && !photoBusy;
+        return !thinking && !brain.busy && !recording && !photoBusy;
     }
 
     private void wake() {
@@ -791,7 +1091,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         }
         if (!canAsk(true)) return;
         tts.stop();
-        if (photoToo && detailed.isChecked()) {
+        if (photoToo && detailedMode) {
             afterRecording = () -> {
                 byte[] wav = lastWav;
                 status.setText("Снимаю, не отводите взгляд…");
@@ -825,8 +1125,9 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private void textQuestion() {
         String text = question.getText().toString().trim();
-        if (text.isEmpty() || !canAsk(withPhoto.isChecked())) return;
-        if (withPhoto.isChecked()) {
+        if (text.isEmpty() || !canAsk(attachPhoto)) return;
+        question.setText("");
+        if (attachPhoto) {
             status.setText("Снимаю…");
             afterPhoto = () -> ask(text, lastJpeg, null);
             takePhoto();
@@ -835,14 +1136,53 @@ public class MainActivity extends Activity implements Brain.Listener {
         }
     }
 
+    private static final Pattern REMEMBER = Pattern.compile(
+            "(?iu)^\\W*(?:пожалуйста\\W+)?запомни(?:те)?[\\s,:.\\-—]+(?:что\\s+)?(.+)$", Pattern.DOTALL);
+
+    /** A spoken question is written down first, so that it can be shown and remembered. */
     private void ask(String text, byte[] jpeg, byte[] wav) {
+        thinking = true;
+        int number = ++questionNumber;
+        askedAt = System.currentTimeMillis();
+        Bitmap picture = jpeg == null ? null : lastBitmap;
+        if (wav == null) {
+            respond(text, jpeg, picture);
+            return;
+        }
+        status.setText("Разбираю, что вы сказали…");
+        brain.transcribe(wav, heard -> {
+            if (number != questionNumber) return;
+            String said = heard.trim();
+            say("Распознано: " + said);
+            if (said.isEmpty()) {
+                thinking = false;
+                status.setText("Не расслышал, повторите");
+                return;
+            }
+            respond(said, jpeg, picture);
+        });
+    }
+
+    private void respond(String text, byte[] jpeg, Bitmap picture) {
+        currentQuestion = text;
+        bubble(text, true, picture);
+        Matcher remember = REMEMBER.matcher(text);
+        if (jpeg == null && remember.matches()) {
+            memory.addFact(remember.group(1).trim());
+            bubble("Запомнил.", false, null);
+            speak("Запомнил.");
+            thinking = false;
+            status.setText("Сохранено в памяти");
+            return;
+        }
         answer.setLength(0);
         sentence.setLength(0);
-        answerView.setText("");
+        answerView = bubble("…", false, null);
         status.setText("Думаю…");
-        askedAt = System.currentTimeMillis();
         firstChunk = true;
-        brain.ask(text, jpeg, wav);
+        brain.ask(text, jpeg, "Ты голосовой помощник в умных очках. Отвечай по-русски, коротко, "
+                + "1-3 предложения, без списков и значков. Фото с камеры может быть нечётким: "
+                + "не придумывай предметы, а если не уверен, так и скажи." + memory.forPrompt());
     }
 
     @Override
@@ -854,7 +1194,8 @@ public class MainActivity extends Activity implements Brain.Listener {
             status.setText("Отвечаю…");
         }
         answer.append(text);
-        answerView.setText(answer);
+        if (answerView != null) answerView.setText(answer);
+        scrollDown();
         sentence.append(text.replace("*", "").replace("#", ""));
         String t = sentence.toString();
         int cut = Math.max(Math.max(t.lastIndexOf(". "), t.lastIndexOf('!')),
@@ -867,8 +1208,11 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     @Override
     public void finished(String error) {
+        thinking = false;
         speak(sentence.toString());
         sentence.setLength(0);
+        if (answer.length() > 0) memory.addTurn(currentQuestion, answer.toString());
+        else if (answerView != null) answerView.setText("Не получилось ответить.");
         status.setText(error == null ? "Готово" : "Ошибка ответа, отправьте журнал");
         say(error == null
                 ? "Ответ за " + (System.currentTimeMillis() - askedAt) / 1000.0 + " с: " + answer
@@ -883,6 +1227,9 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private void stopAnswer() {
         brain.cancel();
+        questionNumber++;
+        if (!brain.busy || answerView == null) thinking = false;
+        afterPhoto = null;
         if (wifi != null || awaitingSsid) {
             cancelDetailed();
             send(0x44, 0x30, 0x01);
