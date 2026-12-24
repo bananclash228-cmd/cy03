@@ -13,9 +13,11 @@ import com.google.ai.edge.litertlm.Engine;
 import com.google.ai.edge.litertlm.EngineConfig;
 import com.google.ai.edge.litertlm.Message;
 import com.google.ai.edge.litertlm.MessageCallback;
+import com.google.ai.edge.litertlm.SamplerConfig;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -81,7 +83,10 @@ final class Brain {
                 conversation = engine.createConversation(new ConversationConfig(Contents.Companion.of(
                         "Ты голосовой помощник в умных очках. Отвечай по-русски, коротко, "
                         + "1-3 предложения, без списков и значков. Аудиозапись — это вопрос "
-                        + "пользователя: ответь на него.")));
+                        + "пользователя: ответь на него. Фото с камеры маленькое и нечёткое: "
+                        + "не придумывай предметы, а если не уверен, так и скажи."),
+                        Collections.emptyList(), Collections.emptyList(),
+                        new SamplerConfig(40, 0.95, 0.2, 0)));
                 List<Content> parts = new ArrayList<>();
                 if (jpeg != null) parts.add(new Content.ImageBytes(jpeg));
                 if (wav != null) parts.add(new Content.AudioBytes(wav));

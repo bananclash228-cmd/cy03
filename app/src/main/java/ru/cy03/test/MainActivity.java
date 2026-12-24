@@ -697,7 +697,8 @@ public class MainActivity extends Activity implements Brain.Listener {
     private void lookAndDescribe() {
         if (!canAsk(true)) return;
         status.setText("Снимаю…");
-        afterPhoto = () -> ask("Что на этом фото? Опиши коротко.", lastJpeg, null);
+        afterPhoto = () -> ask("Где снято это фото и какие предметы на нём видны? Перечисли самые заметные, "
+                + "только те, в которых уверен.", lastJpeg, null);
         takePhoto();
     }
 
