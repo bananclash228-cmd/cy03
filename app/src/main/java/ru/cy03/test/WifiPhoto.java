@@ -30,7 +30,11 @@ final class WifiPhoto {
     private final ConnectivityManager manager;
     private final Listener listener;
     private ConnectivityManager.NetworkCallback callback;
-    private boolean finished, downloading;
+    private volatile boolean finished;
+    private boolean downloading;
+    /** When set, all new files are copied into the album instead of fetching the newest photo. */
+    Album album;
+    int saved;
     private int attempts;
 
     WifiPhoto(Context context, Listener listener) {
@@ -76,9 +80,14 @@ final class WifiPhoto {
     private void download(Network network) {
         byte[] photo = null;
         String error = "на очках нет фото";
-        for (int attempt = 0; attempt < 4 && photo == null; attempt++) {
+        for (int attempt = 0; attempt < 4 && photo == null && !finished; attempt++) {
             for (String host : HOSTS) {
                 try {
+                    if (album != null) {
+                        saved = album.sync(network, host, () -> finished);
+                        photo = new byte[0];
+                        break;
+                    }
                     String list = new String(get(network, host, "/app/getfilelist"), "UTF-8");
                     String name = newest(list);
                     if (name != null) photo = get(network, host, "/" + name);
@@ -98,7 +107,7 @@ final class WifiPhoto {
         byte[] result = photo;
         String reason = error;
         main.post(() -> {
-            if (result == null) listener.note("Не удалось скачать фото: " + reason);
+            if (result == null) listener.note("Не удалось скачать: " + reason);
             finish(result);
         });
     }

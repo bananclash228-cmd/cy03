@@ -70,7 +70,11 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private final Brain brain = new Brain(this);
     private final Cloud cloud = new Cloud(this);
-    private boolean useCloud;
+    private boolean useCloud, syncing;
+    private Album album;
+    private AlbumScreen albumScreen;
+    private int glassesCount = -1;
+    private final Runnable autoSync = () -> startSync(false);
     private BluetoothDevice lastDevice;
     private android.os.PowerManager.WakeLock wakeLock;
     private final Runnable retry = () -> connect();
@@ -145,6 +149,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         wakeLock = getSystemService(android.os.PowerManager.class)
                 .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "cy03:question");
         wakeLock.setReferenceCounted(false);
+        album = new Album(this);
         buildScreen();
         showHistory();
 
@@ -278,21 +283,37 @@ public class MainActivity extends Activity implements Brain.Listener {
         memoryScreen.setBackgroundColor(background());
         memoryScreen.setVisibility(View.GONE);
         content.addView(memoryScreen, new FrameLayout.LayoutParams(-1, -1));
+        albumScreen = new AlbumScreen(this, album, new AlbumScreen.Actions() {
+            @Override
+            public void sync() {
+                startSync(true);
+            }
+
+            @Override
+            public void close() {
+                open(null);
+            }
+        }, new int[]{background(), surface(), ink(), muted(), line(), accent()});
+        content.addView(albumScreen.view, new FrameLayout.LayoutParams(-1, -1));
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
 
         LinearLayout chips = new LinearLayout(this);
         chips.setPadding(dp(12), 0, dp(12), 0);
+        chips.addView(chip("Альбом", v -> open(albumScreen.view)), spaced(-2, 0, 0));
         chips.addView(chip("Что я вижу?", v -> {
             open(null);
             lookAndDescribe();
-        }), spaced(-2, 0, 0));
+        }), spaced(-2, 8, 0));
         modeChip = chip("", v -> {
             detailedMode = !detailedMode;
             getPreferences(MODE_PRIVATE).edit().putBoolean("detailed", detailedMode).apply();
             showToggles();
         });
         chips.addView(modeChip, spaced(-2, 8, 0));
-        root.addView(chips, new LinearLayout.LayoutParams(-1, -2));
+        android.widget.HorizontalScrollView chipScroll = new android.widget.HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.addView(chips);
+        root.addView(chipScroll, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout input = column(8);
         input.setBackground(shape(surface(), 24, line()));
@@ -417,11 +438,14 @@ public class MainActivity extends Activity implements Brain.Listener {
         settings.setVisibility(panel == settings ? View.VISIBLE : View.GONE);
         memoryScreen.setVisibility(panel == memoryScreen ? View.VISIBLE : View.GONE);
         if (panel == memoryScreen) showMemory();
+        albumScreen.view.setVisibility(panel == albumScreen.view ? View.VISIBLE : View.GONE);
+        if (panel == albumScreen.view) albumScreen.show();
     }
 
     @Override
     public void onBackPressed() {
-        if (settings.getVisibility() == View.VISIBLE || memoryScreen.getVisibility() == View.VISIBLE) {
+        if (settings.getVisibility() == View.VISIBLE || memoryScreen.getVisibility() == View.VISIBLE
+                || albumScreen.view.getVisibility() == View.VISIBLE) {
             open(null);
         } else {
             super.onBackPressed();
@@ -666,6 +690,8 @@ public class MainActivity extends Activity implements Brain.Listener {
         main.removeCallbacks(photoTimeout);
         afterPhoto = afterRecording = null;
         cancelDetailed();
+        main.removeCallbacks(autoSync);
+        syncing = false;
         if (!modelBusy()) thinking = false;
         queue.clear();
         commands.clear();
@@ -793,6 +819,7 @@ public class MainActivity extends Activity implements Brain.Listener {
             send(0x17, 0);   // battery
             send(0x55);      // firmware versions
             send(0x95);      // supported features
+            send(0x40);      // number of files on the glasses
         }, 1000);
     }
 
@@ -829,6 +856,8 @@ public class MainActivity extends Activity implements Brain.Listener {
         }
         say(String.format("← %02x: %s", cmd, hex(p)));
         if (cmd == 0x25 && awaitingSsid) onSsid(p);
+        if (cmd == 0x23 || cmd == 0x34) main.removeCallbacks(autoSync); // recording has started
+        if (cmd == 0x42 && p.length >= 2) onCount(((p[0] & 0xFF) << 8) | (p[1] & 0xFF));
         if (cmd == 0x97 && !recording) wake();
         if (cmd == 0x17 && p.length >= 2) {
             status.setText("Подключено, заряд " + ((p[0] & 0x0F) * 10 + (p[1] & 0x0F)) + "%");
@@ -861,7 +890,8 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private final Runnable ssidTimeout = () -> {
         say("Очки не прислали имя Wi-Fi сети");
-        finishDetailed(null);
+        if (syncing) finishSync(false);
+        else finishDetailed(null);
     };
 
     private void takeDetailedPhoto() {
@@ -910,9 +940,11 @@ public class MainActivity extends Activity implements Brain.Listener {
 
             @Override
             public void done(byte[] jpeg) {
-                finishDetailed(jpeg);
+                if (syncing) finishSync(jpeg != null);
+                else finishDetailed(jpeg);
             }
         });
+        if (syncing) wifi.album = album;
         // The access point needs a while to appear after the command.
         main.postDelayed(joinWifi = () -> wifi.join(ssid), 12000);
     }
@@ -941,6 +973,55 @@ public class MainActivity extends Activity implements Brain.Listener {
         say("Подробное фото за " + (System.currentTimeMillis() - photoStarted) / 1000 + " с"
                 + (b == null ? ": не получено" : ", " + b.getWidth() + "x" + b.getHeight()));
         usePhoto(b);
+    }
+
+    // ---------- Album ----------
+
+    private void onCount(int count) {
+        glassesCount = count;
+        if (count == getPreferences(MODE_PRIVATE).getInt("synced", 0)
+                || !getPreferences(MODE_PRIVATE).getBoolean("autoSync", true)) return;
+        main.removeCallbacks(autoSync);
+        main.postDelayed(autoSync, 15000); // let a series of shots finish
+    }
+
+    private void startSync(boolean manual) {
+        main.removeCallbacks(autoSync);
+        String problem = null;
+        WifiManager wm = getApplicationContext().getSystemService(WifiManager.class);
+        if (!ready) problem = "Сначала подключите очки";
+        else if (Build.VERSION.SDK_INT < 29) problem = "Нужен Android 10 или новее";
+        else if (!wm.isWifiEnabled()) problem = "Включите Wi-Fi, чтобы выгрузить файлы";
+        if (problem != null) {
+            albumScreen.status(problem);
+            return;
+        }
+        if (syncing) return;
+        if (photoBusy || recording || thinking || (tts != null && tts.isSpeaking())) {
+            albumScreen.status("Выгружу, когда освобожусь");
+            main.postDelayed(autoSync, 10000);
+            return;
+        }
+        syncing = true;
+        photoBusy = true;
+        wakeLock.acquire(180000);
+        status.setText("Выгружаю файлы с очков…");
+        albumScreen.status("Подключаюсь к очкам, это около полуминуты…");
+        openWifi.run();
+    }
+
+    private void finishSync(boolean ok) {
+        int saved = wifi == null ? 0 : wifi.saved;
+        cancelDetailed();
+        send(0x44, 0x30, 0x01); // keep the files on the glasses
+        syncing = false;
+        photoBusy = false;
+        if (ok && glassesCount >= 0) getPreferences(MODE_PRIVATE).edit().putInt("synced", glassesCount).apply();
+        String result = ok ? "Выгружено новых файлов: " + saved
+                : "Не выгрузилось. Выключите VPN и попробуйте снова";
+        say(result);
+        status.setText(result);
+        albumScreen.status(result);
     }
 
     private void usePhoto(Bitmap b) {
@@ -1157,6 +1238,10 @@ public class MainActivity extends Activity implements Brain.Listener {
     // ---------- Questions ----------
 
     private boolean canAsk(boolean needsGlasses) {
+        if (syncing) {
+            status.setText("Идёт выгрузка файлов. ■ — отменить");
+            return false;
+        }
         if (useCloud && cloud.key.isEmpty()) {
             status.setText("Добавьте ключ Gemini в настройках");
             return false;
@@ -1362,8 +1447,10 @@ public class MainActivity extends Activity implements Brain.Listener {
             cancelDetailed();
             send(0x44, 0x30, 0x01);
             photoBusy = false;
+            syncing = false;
             afterPhoto = null;
             status.setText("Отменено");
+            albumScreen.status("Отменено");
         }
         sentence.setLength(0);
         if (tts != null) tts.stop();
