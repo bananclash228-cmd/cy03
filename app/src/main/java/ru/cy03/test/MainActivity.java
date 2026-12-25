@@ -1363,7 +1363,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         askedAt = System.currentTimeMillis();
         Bitmap picture = jpeg == null ? null : lastBitmap;
         if (wav == null) {
-            respond(text, jpeg, picture);
+            route(text, jpeg, picture);
             return;
         }
         status.setText("Разбираю, что вы сказали…");
@@ -1376,10 +1376,29 @@ public class MainActivity extends Activity implements Brain.Listener {
                 status.setText("Не расслышал, повторите");
                 return;
             }
-            respond(said, jpeg, picture);
+            route(said, jpeg, picture);
         };
         if (useCloud) cloud.transcribe(wav, onHeard);
         else brain.transcribe(wav, onHeard);
+    }
+
+    /** Takes a photo first when the words ask for one and none is attached yet. */
+    private void route(String text, byte[] jpeg, Bitmap picture) {
+        if (jpeg != null || !ready || photoBusy || REMEMBER.matcher(text).matches()
+                || !PhotoIntent.wants(text)) {
+            respond(text, jpeg, picture);
+            return;
+        }
+        say("Нужно фото по смыслу вопроса");
+        thinking = false; // the camera has its own busy flag
+        afterPhoto = () -> {
+            thinking = true;
+            askedAt = System.currentTimeMillis();
+            respond(text, lastJpeg, lastBitmap);
+        };
+        status.setText("Снимаю…");
+        if (!detailedMode) speak("Снимаю.");
+        takePhoto();
     }
 
     private void respond(String text, byte[] jpeg, Bitmap picture) {
