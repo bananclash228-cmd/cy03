@@ -15,6 +15,9 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.Socket;
 import java.net.URL;
 
 /** Gemini API. Public methods are called on the main thread; results come back there. */
@@ -98,7 +101,7 @@ final class Cloud {
             HttpURLConnection c = null;
             try {
                 c = (HttpURLConnection) new URL("https://generativelanguage.googleapis.com/v1beta/models/"
-                        + MODELS[attempt] + ":streamGenerateContent?alt=sse").openConnection();
+                        + MODELS[attempt] + ":streamGenerateContent?alt=sse").openConnection(route(attempt));
                 connection = c;
                 c.setInstanceFollowRedirects(false); // never forward the key elsewhere
                 c.setConnectTimeout(8000);
@@ -114,7 +117,8 @@ final class Cloud {
                 if (code != 200) {
                     failure = describe(code, read(c.getErrorStream()));
                     // Overload and limits pass or differ per model; other errors will not.
-                    if (code != 429 && code != 500 && code != 503) return failure;
+                    boolean region = failure.contains("недоступен в этой стране");
+                    if (!region && code != 429 && code != 500 && code != 503) return failure;
                     pause();
                     continue;
                 }
@@ -143,6 +147,25 @@ final class Cloud {
             }
         }
         return failure;
+    }
+
+    /** The SOCKS port a VPN app such as Happ opens on the phone itself. */
+    private static final int VPN_PORT = 10808;
+
+    /**
+     * Goes through that port when it is open, so Gemini stays behind the VPN even though this app
+     * is excluded from it (the glasses' Wi-Fi needs the exclusion). Every second retry goes direct,
+     * in case the port wants a password. The request is TLS end to end either way.
+     */
+    private Proxy route(int attempt) {
+        if (attempt % 2 == 1) return Proxy.NO_PROXY;
+        InetSocketAddress local = new InetSocketAddress("127.0.0.1", VPN_PORT);
+        try (Socket probe = new Socket()) {
+            probe.connect(local, 300);
+        } catch (IOException closed) {
+            return Proxy.NO_PROXY;
+        }
+        return new Proxy(Proxy.Type.SOCKS, local);
     }
 
     private static void pause() {
@@ -181,7 +204,7 @@ final class Cloud {
             message = new JSONObject(body).getJSONObject("error").getString("message");
         } catch (JSONException ignored) {
         }
-        if (message.contains("location is not supported")) return "Gemini недоступен в этой стране, включите VPN";
+        if (message.contains("location is not supported")) return "Gemini недоступен в этой стране, проверьте, что Happ включён";
         if (message.contains("API key")) return "Неверный ключ Gemini";
         if (code == 503) return "Серверы Gemini перегружены, повторите чуть позже";
         if (code == 429) return "Лимит запросов Gemini исчерпан, попробуйте позже";

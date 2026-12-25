@@ -1032,7 +1032,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         photoBusy = false;
         if (ok && glassesCount >= 0) getPreferences(MODE_PRIVATE).edit().putInt("synced", glassesCount).apply();
         String result = ok ? "Выгружено новых файлов: " + saved
-                : "Не выгрузилось. Выключите VPN и попробуйте снова";
+                : "Не выгрузилось. Добавьте приложение в исключения VPN и попробуйте снова";
         say(result);
         status.setText(result);
         albumScreen.status(result);
