@@ -22,9 +22,9 @@ import java.net.URL;
 
 /** Gemini API. Public methods are called on the main thread; results come back there. */
 final class Cloud {
-    /** Tried in order: the second one takes over when the first is overloaded. */
+    /** Tried in order: the fast one first, the bigger one takes over when it is overloaded. */
     private static final String[] MODELS = {
-            "gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"};
+            "gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.8-flash"};
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Brain.Listener listener;
@@ -75,8 +75,7 @@ final class Cloud {
             throws JSONException {
         JSONObject body = new JSONObject()
                 .put("contents", new JSONArray().put(new JSONObject().put("role", "user").put("parts", parts)))
-                .put("generationConfig", new JSONObject()
-                        .put("thinkingConfig", new JSONObject().put("thinkingLevel", "low")));
+                .put("generationConfig", new JSONObject());
         if (instruction != null) {
             body.put("system_instruction", new JSONObject()
                     .put("parts", new JSONArray().put(new JSONObject().put("text", instruction))));
@@ -84,8 +83,11 @@ final class Cloud {
         busy = true;
         int mine = ++generation;
         String apiKey = key;
+        String fast, big;
+        fast = withThinking(body, "minimal");
+        big = withThinking(body, "low");
         new Thread(() -> {
-            String error = send(body.toString(), apiKey, mine, piece);
+            String error = send(fast, big, apiKey, mine, piece);
             main.post(() -> {
                 if (mine != generation) return;
                 busy = false;
@@ -94,7 +96,13 @@ final class Cloud {
         }).start();
     }
 
-    private String send(String body, String apiKey, int mine, Brain.Heard piece) {
+    private static String withThinking(JSONObject body, String level) throws JSONException {
+        body.getJSONObject("generationConfig")
+                .put("thinkingConfig", new JSONObject().put("thinkingLevel", level));
+        return body.toString();
+    }
+
+    private String send(String fast, String big, String apiKey, int mine, Brain.Heard piece) {
         boolean received = false;
         String failure = "нет ответа";
         for (int attempt = 0; attempt < MODELS.length && mine == generation; attempt++) {
@@ -111,7 +119,7 @@ final class Cloud {
                 c.setRequestProperty("x-goog-api-key", apiKey);
                 c.setDoOutput(true);
                 try (OutputStream out = c.getOutputStream()) {
-                    out.write(body.getBytes("UTF-8"));
+                    out.write((MODELS[attempt].endsWith("lite") ? fast : big).getBytes("UTF-8"));
                 }
                 int code = c.getResponseCode();
                 if (code != 200) {
