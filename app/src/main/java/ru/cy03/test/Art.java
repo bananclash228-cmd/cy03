@@ -30,6 +30,12 @@ final class Art extends View {
             c.drawCircle(w / 2, h / 2, r, paint);
             return;
         }
+        // A soft teal light behind the dark frames.
+        paint.setShader(new RadialGradient(w / 2, h / 2, Math.max(1, Math.min(w, h) * 0.6f),
+                new int[]{0xFF256B5A, 0x00256B5A}, null, Shader.TileMode.CLAMP));
+        c.drawCircle(w / 2, h / 2, Math.min(w, h) * 0.6f, paint);
+        paint.setShader(null);
+        paint.setAlpha(255);
         float u = Math.min(w / 100, h / 55);
         c.translate((w - 100 * u) / 2, (h - 55 * u) / 2);
         c.scale(u, u);
