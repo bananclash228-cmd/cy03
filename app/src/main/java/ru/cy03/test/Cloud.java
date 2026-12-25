@@ -19,8 +19,9 @@ import java.net.URL;
 
 /** Gemini API. Public methods are called on the main thread; results come back there. */
 final class Cloud {
-    private static final String URL_TEXT = "https://generativelanguage.googleapis.com/v1beta/models/"
-            + "gemini-3.8-flash:streamGenerateContent?alt=sse";
+    /** Tried in order: the second one takes over when the first is overloaded. */
+    private static final String[] MODELS = {
+            "gemini-3.8-flash", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash-lite"};
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Brain.Listener listener;
@@ -93,10 +94,11 @@ final class Cloud {
     private String send(String body, String apiKey, int mine, Brain.Heard piece) {
         boolean received = false;
         String failure = "нет ответа";
-        for (int attempt = 0; attempt < 4 && mine == generation; attempt++) {
+        for (int attempt = 0; attempt < MODELS.length && mine == generation; attempt++) {
             HttpURLConnection c = null;
             try {
-                c = (HttpURLConnection) new URL(URL_TEXT).openConnection();
+                c = (HttpURLConnection) new URL("https://generativelanguage.googleapis.com/v1beta/models/"
+                        + MODELS[attempt] + ":streamGenerateContent?alt=sse").openConnection();
                 connection = c;
                 c.setInstanceFollowRedirects(false); // never forward the key elsewhere
                 c.setConnectTimeout(8000);
@@ -109,7 +111,13 @@ final class Cloud {
                     out.write(body.getBytes("UTF-8"));
                 }
                 int code = c.getResponseCode();
-                if (code != 200) return describe(code, read(c.getErrorStream()));
+                if (code != 200) {
+                    failure = describe(code, read(c.getErrorStream()));
+                    // Overload and limits pass or differ per model; other errors will not.
+                    if (code != 429 && code != 500 && code != 503) return failure;
+                    pause();
+                    continue;
+                }
                 try (BufferedReader in = new BufferedReader(
                         new InputStreamReader(c.getInputStream(), "UTF-8"))) {
                     String line;
@@ -127,11 +135,7 @@ final class Cloud {
             } catch (IOException e) {
                 failure = "Нет связи с Gemini: " + e.getClass().getSimpleName();
                 if (received) return failure;
-                try {
-                    Thread.sleep(2000); // the phone may still be leaving the glasses' Wi-Fi
-                } catch (InterruptedException stop) {
-                    return failure;
-                }
+                pause(); // the phone may still be leaving the glasses' Wi-Fi
             } catch (JSONException e) {
                 return "Непонятный ответ Gemini";
             } finally {
@@ -139,6 +143,13 @@ final class Cloud {
             }
         }
         return failure;
+    }
+
+    private static void pause() {
+        try {
+            Thread.sleep(2000);
+        } catch (InterruptedException ignored) {
+        }
     }
 
     private static String textOf(String json) throws JSONException {
@@ -172,6 +183,7 @@ final class Cloud {
         }
         if (message.contains("location is not supported")) return "Gemini недоступен в этой стране, включите VPN";
         if (message.contains("API key")) return "Неверный ключ Gemini";
+        if (code == 503) return "Серверы Gemini перегружены, повторите чуть позже";
         if (code == 429) return "Лимит запросов Gemini исчерпан, попробуйте позже";
         return "Ошибка Gemini " + code + ": " + (message.length() > 200 ? message.substring(0, 200) : message);
     }
