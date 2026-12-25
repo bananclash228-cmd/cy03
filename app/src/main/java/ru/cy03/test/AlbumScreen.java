@@ -187,7 +187,7 @@ final class AlbumScreen {
         box.setBackgroundColor(surface);
         box.setOnClickListener(v -> {
             if (!selecting) {
-                menu(file);
+                preview(file);
                 return;
             }
             if (!picked.remove(file)) picked.add(file);
@@ -240,17 +240,6 @@ final class AlbumScreen {
         o.inJustDecodeBounds = false;
         o.inSampleSize = sample;
         return BitmapFactory.decodeFile(file.getAbsolutePath(), o);
-    }
-
-    private void menu(File file) {
-        String size = file.length() >= 1_000_000 ? file.length() / 1_000_000 + " МБ" : file.length() / 1000 + " КБ";
-        new AlertDialog.Builder(activity)
-                .setTitle(file.getName() + " · " + size)
-                .setItems(new String[]{"Открыть", "Скачать в телефон", "Удалить"}, (d, which) -> {
-                    if (which == 0) preview(file);
-                    else if (which == 1) export(Collections.singletonList(file));
-                    else confirmDelete(Collections.singletonList(file));
-                }).show();
     }
 
     private void export(List<File> files) {

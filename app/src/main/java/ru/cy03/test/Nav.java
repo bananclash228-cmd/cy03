@@ -14,7 +14,7 @@ import java.util.function.IntConsumer;
 
 /** Bottom bar: the highlighted pill slides and stretches to the chosen tab; it can also be dragged. */
 final class Nav extends View {
-    private static final String[] LABELS = {"Главная", "Чат ИИ", "Альбом", "Настройки"};
+    private static final String[] LABELS = {"Главная", "Чат ИИ", "Альбом", "Заметки", "Настройки"};
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float density;
     private final IntConsumer chosen;
@@ -133,6 +133,11 @@ final class Nav extends View {
             c.drawCircle(8, 8.5f, 1.6f, paint);
             p.moveTo(3, 17); p.lineTo(9, 12); p.lineTo(13, 15); p.lineTo(16, 12); p.lineTo(20, 16);
             c.drawPath(p, paint);
+        } else if (which == 3) {
+            c.drawRoundRect(new RectF(4, 2, 18, 20), 4, 4, paint);
+            c.drawLine(8, 8, 14, 8, paint);
+            c.drawLine(8, 12, 14, 12, paint);
+            c.drawLine(8, 16, 11, 16, paint);
         } else {
             for (int i = 0; i < 3; i++) {
                 float line = 5 + i * 6, knob = i == 1 ? 14 : 8;

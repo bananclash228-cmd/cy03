@@ -71,6 +71,8 @@ public class MainActivity extends Activity implements Brain.Listener {
     private final Cloud cloud = new Cloud(this);
     private boolean useCloud, syncing;
     private Album album;
+    private Planner planner;
+    private PlannerScreen plannerScreen;
     private AlbumScreen albumScreen;
     private int glassesCount = -1;
     /** File count before the AI photo, to be sure the shot really was stored. */
@@ -149,6 +151,8 @@ public class MainActivity extends Activity implements Brain.Listener {
                 .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "cy03:question");
         wakeLock.setReferenceCounted(false);
         album = new Album(this);
+        planner = new Planner(this);
+        planner.rescheduleAll();
         buildScreen();
         showHistory();
 
@@ -309,6 +313,8 @@ public class MainActivity extends Activity implements Brain.Listener {
             }
         });
         content.addView(albumScreen.view, new FrameLayout.LayoutParams(-1, -1));
+        plannerScreen = new PlannerScreen(this, planner);
+        content.addView(plannerScreen.view, new FrameLayout.LayoutParams(-1, -1));
         settings = buildSettings();
         content.addView(settings, new FrameLayout.LayoutParams(-1, -1));
         memoryScreen = new ScrollView(this);
@@ -505,7 +511,7 @@ public class MainActivity extends Activity implements Brain.Listener {
     }
 
     private void tab(int index) {
-        View[] pages = {home, chatPage, albumScreen.view, settings};
+        View[] pages = {home, chatPage, albumScreen.view, plannerScreen.view, settings};
         boolean changed = index != tab || pages[index].getVisibility() != View.VISIBLE;
         tab = index;
         if (albumScreen.selecting()) albumScreen.select(false);
@@ -515,9 +521,10 @@ public class MainActivity extends Activity implements Brain.Listener {
             pages[index].setAlpha(0);
             pages[index].animate().alpha(1).setDuration(220);
         }
-        title.setText(new String[]{"Мои очки", "Чат ИИ", "Альбом", "Настройки"}[index]);
+        title.setText(new String[]{"Мои очки", "Чат ИИ", "Альбом", "Заметки", "Настройки"}[index]);
         selectButton.setVisibility(index == 2 ? View.VISIBLE : View.GONE);
         if (index == 2) albumScreen.show();
+        if (index == 3) plannerScreen.show();
         nav.select(index);
     }
 
@@ -531,7 +538,7 @@ public class MainActivity extends Activity implements Brain.Listener {
     @Override
     public void onBackPressed() {
         if (albumScreen.selecting()) albumScreen.select(false);
-        else if (memoryScreen.getVisibility() == View.VISIBLE) tab(3);
+        else if (memoryScreen.getVisibility() == View.VISIBLE) tab(4);
         else if (tab != 0) tab(0);
         else super.onBackPressed();
     }
@@ -611,10 +618,11 @@ public class MainActivity extends Activity implements Brain.Listener {
             linkText.setText(ready ? "Очки подключены"
                     : adapter != null && !adapter.isEnabled() ? "Включите Bluetooth" : "Очки не подключены");
             batteryText.setText(ready && !battery.isEmpty() ? battery + "%" : "—");
-            if (ready && !photoBusy && !recording && System.currentTimeMillis() - batteryAsked > 60000) {
+            if (ready && !photoBusy && !recording && System.currentTimeMillis() - batteryAsked > 600000) {
                 batteryAsked = System.currentTimeMillis();
                 send(0x17, 0);
             }
+            if (tab == 3) plannerScreen.tick();
             main.postDelayed(this, 300);
         }
     };
@@ -1100,8 +1108,9 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private void onCount(int count) {
         glassesCount = count;
-        if (count == getPreferences(MODE_PRIVATE).getInt("synced", 0)
-                || !getPreferences(MODE_PRIVATE).getBoolean("autoSync", true)) return;
+        int known = getPreferences(MODE_PRIVATE).getInt("synced", 0);
+        if (count < known) getPreferences(MODE_PRIVATE).edit().putInt("synced", count).apply();
+        if (count <= known || !getPreferences(MODE_PRIVATE).getBoolean("autoSync", true)) return;
         main.removeCallbacks(autoSync);
         main.postDelayed(autoSync, 15000); // let a series of shots finish
     }
@@ -1122,6 +1131,8 @@ public class MainActivity extends Activity implements Brain.Listener {
             main.postDelayed(autoSync, 10000);
             return;
         }
+        // Counted as tried: a failure must not open the glasses' Wi-Fi again and again.
+        if (glassesCount >= 0) getPreferences(MODE_PRIVATE).edit().putInt("synced", glassesCount).apply();
         syncing = true;
         photoBusy = true;
         wakeLock.acquire(180000);
@@ -1135,7 +1146,6 @@ public class MainActivity extends Activity implements Brain.Listener {
         send(0x44, 0x30, 0x01); // keep the files on the glasses
         syncing = false;
         photoBusy = false;
-        if (ok && glassesCount >= 0) getPreferences(MODE_PRIVATE).edit().putInt("synced", glassesCount).apply();
         String result = ok ? "Выгружено новых файлов: " + saved
                 : "Не выгрузилось. Добавьте приложение в исключения VPN и попробуйте снова";
         say(result);
@@ -1407,7 +1417,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         String text = question.getText().toString().trim();
         if (text.isEmpty() || !canAsk(attachPhoto)) return;
         question.setText("");
-        if (attachPhoto) {
+        if (attachPhoto && Commands.parse(text) == null) {
             status.setText("Снимаю…");
             afterPhoto = () -> ask(text, lastJpeg, null);
             takePhoto();
@@ -1448,8 +1458,46 @@ public class MainActivity extends Activity implements Brain.Listener {
         else brain.transcribe(wav, onHeard);
     }
 
+    /** Notes, timers and alarms are done by the app itself. */
+    private void run(Commands.Command c, String said) {
+        String reply;
+        if (c.kind == Commands.NOTE) {
+            if (c.text.isEmpty()) {
+                reply = "Что записать? Скажите всё одной фразой.";
+            } else {
+                planner.addNote(c.text);
+                reply = "Записал в заметки.";
+            }
+        } else if (c.kind == Commands.TIMER) {
+            if (c.seconds < 0) {
+                reply = "Не понял, на сколько поставить таймер.";
+            } else {
+                planner.timer(c.seconds);
+                reply = "Таймер на " + Planner.lengthText(c.seconds) + " поставлен.";
+            }
+        } else if (c.hour < 0) {
+            reply = "Не понял, на какое время будильник.";
+        } else {
+            planner.alarm(c.hour, c.minute);
+            reply = String.format(Locale.ROOT, "Будильник на %d:%02d поставлен.", c.hour, c.minute);
+        }
+        currentQuestion = said;
+        bubble(said, true, null);
+        bubble(reply, false, null);
+        speak(reply);
+        thinking = false;
+        if (tab == 3) plannerScreen.show();
+        startWork();
+        say("Команда: " + said + " → " + reply);
+    }
+
     /** Takes a photo first when the words ask for one and none is attached yet. */
     private void route(String text, byte[] jpeg, Bitmap picture) {
+        Commands.Command command = Commands.parse(text);
+        if (command != null) {
+            run(command, text);
+            return;
+        }
         if (jpeg != null || !ready || photoBusy || REMEMBER.matcher(text).matches()
                 || !PhotoIntent.wants(text)) {
             respond(text, jpeg, picture);
