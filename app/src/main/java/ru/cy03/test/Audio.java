@@ -62,13 +62,17 @@ final class Audio {
         ByteBuffer in = ByteBuffer.wrap(pcm.toByteArray()).order(ByteOrder.LITTLE_ENDIAN);
         int step = Math.max(1, rate / 16000);
         short[] samples = new short[in.remaining() / 2 / step];
-        int peak = 1;
         for (int i = 0; i < samples.length; i++) {
             int sum = 0;
             for (int j = 0; j < step; j++) sum += in.getShort();
             samples[i] = (short) (sum / step);
-            peak = Math.max(peak, Math.abs((int) samples[i]));
         }
+        // A single click (the glasses' own beep, a knock) must not keep the speech quiet,
+        // so the level is taken without the loudest half percent.
+        int[] levels = new int[samples.length];
+        for (int i = 0; i < samples.length; i++) levels[i] = Math.abs((int) samples[i]);
+        java.util.Arrays.sort(levels);
+        int peak = levels.length == 0 ? 1 : Math.max(1, levels[(int) ((levels.length - 1) * 0.995)]);
         // Raise the quiet microphone, but do not amplify pure noise without limit.
         float gain = Math.min(20f, 29000f / peak);
 

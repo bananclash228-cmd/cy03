@@ -57,6 +57,8 @@ final class Commands {
         if (note.find()) return new Command(NOTE, said.substring(note.end()).trim(), -1, -1, -1);
         String t = said.toLowerCase(Locale.ROOT).replace('ё', 'е').replace(",", " ").replaceAll("\\s+", " ").trim();
         t = t.replaceAll("[?!]|\\.$", "").trim();
+        // The microphone of the glasses often turns "таймер" into "тамир" or "таймаер".
+        t = t.replaceAll("(?<![а-я])та[йи]?ма?[еэи]р(?=(?:а|у|ом|е|ы)?(?![а-я]))", "таймер");
         Matcher timer = TIMER_WORDS.matcher(t);
         if (timer.find()) {
             return new Command(TIMER, "", duration(digits(t.substring(timer.end()))), -1, -1);
@@ -85,7 +87,8 @@ final class Commands {
 
     /** Questions about what is already set or written down. */
     private static Command question(String t) {
-        String ask = "сколько|когда|во сколько|на сколько|какой|какое|какая|какие|что|есть ли|покажи|проверь|напомни|скажи|стоит|осталось";
+        if (has(t, "на столе|передо? мной|в рук")) return null; // about a real object: the camera
+        String ask = "сколько|когда|во сколько|на сколько|какой|какое|какая|какие|что|есть ли|покажи|проверь|напомни|скажи|стоит|осталось|посмотри|глянь|статус";
         if (has(t, "таймер") && has(t, ask)
                 || t.matches("(а )?сколько( еще| там)?( времени)?( еще)? осталось( времени)?")) {
             return simple(ASK_TIMER, 0);

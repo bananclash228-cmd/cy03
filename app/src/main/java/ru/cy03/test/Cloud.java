@@ -40,8 +40,9 @@ final class Cloud {
         try {
             JSONArray parts = new JSONArray()
                     .put(file("audio/wav", wav))
-                    .put(new JSONObject().put("text", "Запиши дословно, что сказано на этой записи. "
-                            + "Выведи только эти слова, без пояснений."));
+                    .put(new JSONObject().put("text", "Это запрос по-русски голосовому помощнику в очках, микрофон тихий. "
+                + "Часто говорят: «поставь таймер», «будильник», «запиши в заметки», «сколько осталось». "
+                + "Запиши дословно только то, что действительно сказано, без пояснений."));
             request(null, parts, result::append, error -> {
                 if (error != null) listener.finished(error);
                 else heard.text(result.toString());

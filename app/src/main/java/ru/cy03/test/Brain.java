@@ -86,8 +86,9 @@ final class Brain {
         busy = true;
         List<Content> parts = new ArrayList<>();
         parts.add(new Content.AudioBytes(wav));
-        parts.add(new Content.Text("Запиши дословно, что сказано на этой записи. "
-                + "Выведи только эти слова, без пояснений."));
+        parts.add(new Content.Text("Это запрос по-русски голосовому помощнику в очках, микрофон тихий. "
+                + "Часто говорят: «поставь таймер», «будильник», «запиши в заметки», «сколько осталось». "
+                + "Запиши дословно только то, что действительно сказано, без пояснений."));
         StringBuilder result = new StringBuilder();
         run(null, parts, 0.0, result::append, error -> {
             busy = false;
