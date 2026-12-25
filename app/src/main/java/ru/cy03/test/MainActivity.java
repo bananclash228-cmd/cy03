@@ -95,7 +95,6 @@ public class MainActivity extends Activity implements Brain.Listener {
     private LinearLayout messages, memoryList;
     private ScrollView chat, settings, memoryScreen, home;
     private TextView mainButton, photoChip, modeChip, modelChip, linkText, batteryText, title, selectButton;
-    private Switch geminiSwitch;
     private String battery = "";
     private long batteryAsked;
     private LinearLayout hint, chatPage, selectionBar;
@@ -141,7 +140,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         setTheme(android.R.style.Theme_DeviceDefault_NoActionBar);
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        getWindow().setStatusBarColor(0xFF183029);
+        Theme.accent = getPreferences(MODE_PRIVATE).getInt("color", Theme.COLORS[0]);
         getWindow().setNavigationBarColor(0xFF121616);
         memory = new Memory(getSharedPreferences("memory", MODE_PRIVATE));
         detailedMode = getPreferences(MODE_PRIVATE).getBoolean("detailed", false);
@@ -202,7 +201,7 @@ public class MainActivity extends Activity implements Brain.Listener {
     private int ink() { return 0xFFF2F7F6; }
     private int muted() { return 0xFF8FA5A0; }
     private int line() { return 0x55FFFFFF; }
-    private int accent() { return 0xFF05FFEC; }
+    private int accent() { return Theme.accent; }
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density);
@@ -267,6 +266,9 @@ public class MainActivity extends Activity implements Brain.Listener {
         t.setTextSize(16);
         t.setTextColor(ink());
         t.setChecked(on);
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        t.setThumbTintList(new android.content.res.ColorStateList(states, new int[]{Theme.accent, 0xFFB0B8B7}));
+        t.setTrackTintList(new android.content.res.ColorStateList(states, new int[]{Theme.alpha(0x80), 0x55FFFFFF}));
         t.setPadding(0, dp(8), 0, dp(8));
         parent.addView(t, spaced(-1, 0, 0));
         return t;
@@ -274,8 +276,10 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private void buildScreen() {
         LinearLayout root = column(0);
+        int top = Theme.mix(0xFF141819, 0.13f);
+        getWindow().setStatusBarColor(top);
         GradientDrawable glow = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[]{0xFF183029, 0xFF15211F, 0xFF121616});
+                new int[]{top, Theme.mix(0xFF141819, 0.06f), 0xFF121616});
         root.setBackground(glow);
 
         LinearLayout header = new LinearLayout(this);
@@ -308,7 +312,7 @@ public class MainActivity extends Activity implements Brain.Listener {
             public void selecting(boolean on) {
                 selectionBar.setVisibility(on ? View.VISIBLE : View.GONE);
                 nav.setVisibility(on ? View.GONE : View.VISIBLE);
-                selectButton.setTextColor(on ? 0xFF061211 : ink());
+                selectButton.setTextColor(on ? Theme.onAccent() : ink());
                 selectButton.setBackground(shape(on ? accent() : surface(), 24, line()));
             }
         });
@@ -377,6 +381,26 @@ public class MainActivity extends Activity implements Brain.Listener {
         return scroll;
     }
 
+    private void setCloud(boolean on) {
+        stopAnswer();
+        useCloud = on;
+        getPreferences(MODE_PRIVATE).edit().putBoolean("cloud", on).apply();
+        showToggles();
+        ensureModel();
+    }
+
+    /** The screen is built again in the new colour; the connection and the model stay. */
+    private void setColor(int color) {
+        if (color == Theme.accent) return;
+        Theme.accent = color;
+        getPreferences(MODE_PRIVATE).edit().putInt("color", color).apply();
+        CharSequence state = status.getText();
+        buildScreen();
+        status.setText(state);
+        showHistory();
+        tab(4);
+    }
+
     private void switchMode() {
         detailedMode = !detailedMode;
         getPreferences(MODE_PRIVATE).edit().putBoolean("detailed", detailedMode).apply();
@@ -403,12 +427,17 @@ public class MainActivity extends Activity implements Brain.Listener {
 
         LinearLayout chips = new LinearLayout(this);
         chips.setPadding(dp(14), 0, dp(14), 0);
-        modelChip = chip("", v -> geminiSwitch.toggle());
+        chips.setBaselineAligned(false);
+        modelChip = chip("", v -> setCloud(!useCloud));
         modelChip.setGravity(Gravity.CENTER);
         modelChip.setSingleLine();
-        chips.addView(modelChip, spaced(dp(178), 0, 0));
+        chips.addView(modelChip, new LinearLayout.LayoutParams(0, -2, 1));
         modeChip = chip("", v -> switchMode());
-        chips.addView(modeChip, spaced(-2, 8, 0));
+        modeChip.setGravity(Gravity.CENTER);
+        modeChip.setSingleLine();
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, -2, 1);
+        half.leftMargin = dp(8);
+        chips.addView(modeChip, half);
         page.addView(chips, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout input = column(8);
@@ -438,7 +467,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         });
         row.addView(photoChip);
         row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-        mainButton = text("", 20, 0xFF061211);
+        mainButton = text("", 20, Theme.onAccent());
         mainButton.setGravity(Gravity.CENTER);
         mainButton.setOnClickListener(v -> pressMain());
         row.addView(mainButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
@@ -457,9 +486,11 @@ public class MainActivity extends Activity implements Brain.Listener {
         mem.setOnClickListener(v -> openMemory());
 
         LinearLayout ai = card(page);
-        Switch gemini = toggle(ai, "Отвечает Gemini (через интернет)", useCloud);
-        geminiSwitch = gemini;
+        ai.addView(text("Настройки Gemini   ›", 17, ink()));
         LinearLayout keys = column(0);
+        keys.setVisibility(View.GONE);
+        ai.setOnClickListener(v ->
+                keys.setVisibility(keys.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
         ai.addView(keys);
         EditText keyField = new EditText(this);
         keyField.setHint(cloud.key.isEmpty() ? "Вставьте ключ Gemini API" : "Ключ сохранён");
@@ -483,17 +514,26 @@ public class MainActivity extends Activity implements Brain.Listener {
             keyField.setHint("Вставьте ключ Gemini API");
             showModel();
         });
-        keys.setVisibility(useCloud ? View.VISIBLE : View.GONE);
-        modelStatus = text("", 13, muted()); // download and loading progress
-        ai.addView(modelStatus, spaced(-1, 0, 6));
-        gemini.setOnCheckedChangeListener((v, on) -> {
-            stopAnswer();
-            useCloud = on;
-            getPreferences(MODE_PRIVATE).edit().putBoolean("cloud", on).apply();
-            keys.setVisibility(on ? View.VISIBLE : View.GONE);
-            showToggles();
-            ensureModel();
-        });
+        modelStatus = text("", 13, muted()); // download and loading of the local model
+        page.addView(modelStatus, spaced(-1, 16, 6));
+        showModel();
+
+        LinearLayout look = card(page);
+        look.addView(text("Кастомизация", 17, ink()));
+        LinearLayout circles = new LinearLayout(this);
+        for (int i = 0; i < Theme.COLORS.length; i++) {
+            int color = Theme.COLORS[i];
+            View circle = new View(this);
+            GradientDrawable dot = shape(color, 100, color == Theme.accent ? 0 : line());
+            if (color == Theme.accent) dot.setStroke(dp(3), color == 0xFFFFFFFF ? muted() : 0xFFFFFFFF);
+            circle.setBackground(dot);
+            circle.setContentDescription(Theme.NAMES[i]);
+            circle.setOnClickListener(v -> setColor(color));
+            FrameLayout slot = new FrameLayout(this);
+            slot.addView(circle, new FrameLayout.LayoutParams(dp(34), dp(34), Gravity.CENTER));
+            circles.addView(slot, new LinearLayout.LayoutParams(0, dp(44), 1));
+        }
+        look.addView(circles, spaced(-1, 0, 10));
 
         LinearLayout other = card(page);
         Switch work = toggle(other, "Работать в фоне",
@@ -596,7 +636,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         modeChip.setText(detailedMode ? "Фото: подробное" : "Фото: быстрое");
         modelChip.setText(useCloud ? "Модель: Gemini" : "Модель: локальная");
         photoChip.setText(attachPhoto ? "✓ С фото" : "+ Фото");
-        photoChip.setBackground(shape(attachPhoto ? 0x3305FFEC : surface(), 24, attachPhoto ? accent() : line()));
+        photoChip.setBackground(shape(attachPhoto ? Theme.alpha(0x33) : surface(), 24, attachPhoto ? accent() : line()));
     }
 
     private boolean working() {
@@ -607,6 +647,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         if (mainButton == null) return;
         boolean typed = question.getText().toString().trim().length() > 0;
         mainButton.setText(working() ? "■" : typed ? "↑" : "🎤");
+        mainButton.setTextColor(recording ? 0xFFFFFFFF : Theme.onAccent());
         mainButton.setBackground(shape(recording ? 0xFFB3261E : accent(), 24, 0));
     }
 
@@ -640,7 +681,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         LinearLayout box = column(0);
         if (mine) {
             box.setPadding(dp(14), dp(10), dp(14), dp(10));
-            box.setBackground(shape(0x2605FFEC, 22, 0));
+            box.setBackground(shape(Theme.alpha(0x26), 22, 0));
         }
         if (picture != null) {
             android.widget.ImageView view = new android.widget.ImageView(this);
@@ -1326,9 +1367,9 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private void showModel() {
         if (useCloud) {
-            modelStatus.setText(cloud.key.isEmpty() ? "Gemini: нужен ключ" : "Отвечает Gemini");
+            modelStatus.setText("");
         } else {
-            modelStatus.setText(brain.ready ? "Модель готова"
+            modelStatus.setText(brain.ready ? "Модель готова" : brain.loading ? "Загружаю модель…"
                     : modelFile().exists() ? "Локальная модель не загружена" : "Модель не скачана");
         }
     }
@@ -1415,9 +1456,16 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private void textQuestion() {
         String text = question.getText().toString().trim();
-        if (text.isEmpty() || !canAsk(attachPhoto)) return;
+        if (text.isEmpty()) return;
+        Commands.Command command = Commands.parse(text);
+        if (command != null && !thinking && !recording) {
+            question.setText("");
+            run(command, text);
+            return;
+        }
+        if (!canAsk(attachPhoto)) return;
         question.setText("");
-        if (attachPhoto && Commands.parse(text) == null) {
+        if (attachPhoto) {
             status.setText("Снимаю…");
             afterPhoto = () -> ask(text, lastJpeg, null);
             takePhoto();

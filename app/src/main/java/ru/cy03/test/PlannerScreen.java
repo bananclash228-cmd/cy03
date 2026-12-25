@@ -100,7 +100,7 @@ final class PlannerScreen {
         page.addView(add);
         rings = planner.rings();
         for (Planner.Ring ring : rings) {
-            TextView left = text("", 14, 0xFF05FFEC);
+            TextView left = text("", 14, Theme.accent);
             countdowns.add(left);
             row((ring.alarm ? "Будильник " : "Таймер до ") + Planner.clockText(ring.at), left, () -> {
                 planner.remove(ring.id);

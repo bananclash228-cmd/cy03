@@ -45,7 +45,7 @@ final class AlbumScreen {
     private final LinearLayout page;
     private final ExecutorService thumbnails = Executors.newSingleThreadExecutor();
     private final int surface = 0x1FFFFFFF, ink = 0xFFF2F7F6, muted = 0xFF8FA5A0,
-            line = 0x55FFFFFF, accent = 0xFF05FFEC;
+            line = 0x55FFFFFF, accent = Theme.accent;
     /** Kept so that switching filters does not decode every photo again. */
     private final LruCache<String, Bitmap> cache =
             new LruCache<String, Bitmap>((int) (Runtime.getRuntime().maxMemory() / 16)) {
@@ -84,7 +84,7 @@ final class AlbumScreen {
     }
 
     private TextView chip(String label, boolean selected, View.OnClickListener action) {
-        TextView t = text(label, 14, selected ? 0xFF061211 : ink);
+        TextView t = text(label, 14, selected ? Theme.onAccent() : ink);
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(10), dp(10), dp(10), dp(10));
         GradientDrawable d = new GradientDrawable(); // solid colour
@@ -115,6 +115,7 @@ final class AlbumScreen {
         page.addView(tabs);
 
         CheckBox auto = new CheckBox(activity);
+        auto.setButtonTintList(android.content.res.ColorStateList.valueOf(accent));
         auto.setText("Выгружать с очков автоматически");
         auto.setTextColor(ink);
         auto.setChecked(activity.getPreferences(Activity.MODE_PRIVATE).getBoolean("autoSync", true));
@@ -216,13 +217,13 @@ final class AlbumScreen {
         if (selecting) {
             boolean on = picked.contains(file);
             GradientDrawable frame = new GradientDrawable();
-            frame.setColor(on ? 0x3305FFEC : 0);
+            frame.setColor(on ? Theme.alpha(0x33) : 0);
             frame.setStroke(dp(on ? 3 : 1), on ? accent : line);
             View mark = new View(activity);
             mark.setBackground(frame);
             box.addView(mark, new FrameLayout.LayoutParams(-1, -1));
             if (on) {
-                TextView tick = text("✓", 16, 0xFF061211);
+                TextView tick = text("✓", 16, Theme.onAccent());
                 tick.setGravity(Gravity.CENTER);
                 tick.setBackgroundColor(accent);
                 box.addView(tick, new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.END | Gravity.TOP));

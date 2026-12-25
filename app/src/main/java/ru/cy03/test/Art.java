@@ -25,14 +25,14 @@ final class Art extends View {
         if (sphere) {
             float r = Math.min(w, h) / 2.2f;
             paint.setShader(new RadialGradient(w / 2 - r / 3, h / 2 - r / 3, r * 1.6f,
-                    new int[]{0xFFB8FFF4, 0xFF12C7C0, 0xFF0B3F66}, new float[]{0, 0.45f, 1},
+                    new int[]{Theme.mix(0xFFFFFFFF, 0.3f), Theme.accent, Theme.mix(0xFF101418, 0.3f)}, new float[]{0, 0.45f, 1},
                     Shader.TileMode.CLAMP));
             c.drawCircle(w / 2, h / 2, r, paint);
             return;
         }
         // A soft teal light behind the dark frames.
         paint.setShader(new RadialGradient(w / 2, h / 2, Math.max(1, Math.min(w, h) * 0.6f),
-                new int[]{0xFF256B5A, 0x00256B5A}, null, Shader.TileMode.CLAMP));
+                new int[]{Theme.mix(0xFF141819, 0.34f), Theme.mix(0xFF141819, 0.34f) & 0x00FFFFFF}, null, Shader.TileMode.CLAMP));
         c.drawCircle(w / 2, h / 2, Math.min(w, h) * 0.6f, paint);
         paint.setShader(null);
         paint.setAlpha(255);
@@ -55,7 +55,7 @@ final class Art extends View {
         p.quadTo(98, 24, 97, 48);
         c.drawPath(p, paint);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xFF05FFEC);
+        paint.setColor(Theme.accent);
         c.drawCircle(10, 19, 1.3f, paint);
         c.drawCircle(90, 19, 1.3f, paint);
     }

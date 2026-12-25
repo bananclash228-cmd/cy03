@@ -76,14 +76,14 @@ final class Nav extends View {
         float left = r[from][0] + (r[to][0] - r[from][0]) * f;
         float width = r[from][1] + (r[to][1] - r[from][1]) * f;
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0xFF05FFEC);
+        paint.setColor(Theme.accent);
         canvas.drawRoundRect(new RectF(left, pad, left + width, h - pad), h / 2, h / 2, paint);
 
         paint.setTextSize(13 * density);
         paint.setTypeface(Typeface.DEFAULT_BOLD);
         for (int i = 0; i < LABELS.length; i++) {
             float n = near(position, i);
-            int color = blend(0xFF8A9090, 0xFF061211, n);
+            int color = blend(0xFF8A9090, Theme.onAccent(), n);
             float label = paint.measureText(LABELS[i]);
             float icon = 22 * density, gap = 7 * density;
             float x = r[i][0] + (r[i][1] - icon - (gap + label) * n) / 2;
