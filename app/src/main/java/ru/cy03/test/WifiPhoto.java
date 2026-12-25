@@ -147,7 +147,8 @@ final class WifiPhoto {
 
     /** Removes that one file (the same request the stock app uses) and checks the list again. */
     private boolean delete(Network network, String host, String name) {
-        for (String target : new String[]{name, base(name)}) {
+        // The glasses sometimes drop a request; a short pause and another try gets through.
+        for (String target : new String[]{name, name, name, base(name)}) {
             try {
                 String reply = new String(get(network, host,
                         "/app/deletefile?file=" + Uri.encode(target, "/")), "UTF-8").trim();
@@ -156,6 +157,11 @@ final class WifiPhoto {
                 if (!list.replace("\\/", "/").contains(base(name))) return true;
             } catch (Exception e) {
                 note("Не удалось удалить " + target + ": " + e);
+                try {
+                    Thread.sleep(1200);
+                } catch (InterruptedException stop) {
+                    return false;
+                }
             }
         }
         return false;
@@ -185,6 +191,7 @@ final class WifiPhoto {
         HttpURLConnection c = (HttpURLConnection) network.openConnection(new URL("http://" + host + path));
         c.setConnectTimeout(4000);
         c.setReadTimeout(20000);
+        c.setRequestProperty("Connection", "close"); // a reused connection ends the stream early
         try (InputStream in = c.getInputStream()) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[32768];

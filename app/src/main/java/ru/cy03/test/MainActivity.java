@@ -92,7 +92,7 @@ public class MainActivity extends Activity implements Brain.Listener {
     private Memory memory;
     private LinearLayout messages, memoryList;
     private ScrollView chat, settings, memoryScreen, home;
-    private TextView mainButton, photoChip, modeChip, modelChip, linkText, batteryText, title, selectButton, connectButton;
+    private TextView mainButton, photoChip, modeChip, modelChip, linkText, batteryText, title, selectButton;
     private Switch geminiSwitch;
     private String battery = "";
     private long batteryAsked;
@@ -169,10 +169,7 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     /** Connect and load the model without extra taps, when that is safe. */
     private void autoStart() {
-        boolean permitted = Build.VERSION.SDK_INT < 31
-                ? checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                : checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
-        if (permitted) connect();
+        connect(); // asks for the Bluetooth permission on the first start
         ensureModel();
     }
 
@@ -284,9 +281,6 @@ public class MainActivity extends Activity implements Brain.Listener {
         title = text("", 26, ink());
         titles.addView(title);
         status = text("Очки не подключены", 13, muted());
-        titles.addView(status);
-        modelStatus = text("", 13, muted());
-        titles.addView(modelStatus);
         header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
         selectButton = text("✓", 20, ink());
         selectButton.setGravity(Gravity.CENTER);
@@ -361,8 +355,11 @@ public class MainActivity extends Activity implements Brain.Listener {
     private ScrollView buildHome() {
         LinearLayout page = column(20);
         page.addView(new Art(this, false), new LinearLayout.LayoutParams(-1, dp(260)));
-        connectButton = button(page, "＋   Добавить устройство", v -> connect());
-        LinearLayout state = card(page);
+        LinearLayout state = column(8);
+        state.setOnClickListener(v -> {
+            if (!ready) connect();
+        });
+        page.addView(state, spaced(-1, 0, 12));
         linkText = text("", 18, ink());
         linkText.setGravity(Gravity.CENTER);
         state.addView(linkText, new LinearLayout.LayoutParams(-1, -2));
@@ -401,7 +398,9 @@ public class MainActivity extends Activity implements Brain.Listener {
         LinearLayout chips = new LinearLayout(this);
         chips.setPadding(dp(14), 0, dp(14), 0);
         modelChip = chip("", v -> geminiSwitch.toggle());
-        chips.addView(modelChip, spaced(-2, 0, 0));
+        modelChip.setGravity(Gravity.CENTER);
+        modelChip.setSingleLine();
+        chips.addView(modelChip, spaced(dp(178), 0, 0));
         modeChip = chip("", v -> switchMode());
         chips.addView(modeChip, spaced(-2, 8, 0));
         page.addView(chips, new LinearLayout.LayoutParams(-1, -2));
@@ -479,6 +478,8 @@ public class MainActivity extends Activity implements Brain.Listener {
             showModel();
         });
         keys.setVisibility(useCloud ? View.VISIBLE : View.GONE);
+        modelStatus = text("", 13, muted()); // download and loading progress
+        ai.addView(modelStatus, spaced(-1, 0, 6));
         gemini.setOnCheckedChangeListener((v, on) -> {
             stopAnswer();
             useCloud = on;
@@ -606,9 +607,9 @@ public class MainActivity extends Activity implements Brain.Listener {
         @Override
         public void run() {
             showButton();
-            int connect = ready ? View.GONE : View.VISIBLE;
-            if (connectButton.getVisibility() != connect) connectButton.setVisibility(connect);
-            linkText.setText(ready ? "Очки подключены" : "Очки не подключены");
+            BluetoothAdapter adapter = getSystemService(BluetoothManager.class).getAdapter();
+            linkText.setText(ready ? "Очки подключены"
+                    : adapter != null && !adapter.isEnabled() ? "Включите Bluetooth" : "Очки не подключены");
             batteryText.setText(ready && !battery.isEmpty() ? battery + "%" : "—");
             if (ready && !photoBusy && !recording && System.currentTimeMillis() - batteryAsked > 60000) {
                 batteryAsked = System.currentTimeMillis();
@@ -663,6 +664,10 @@ public class MainActivity extends Activity implements Brain.Listener {
             bubble(turn.question, true, null);
             bubble(turn.answer, false, null);
         }
+    }
+
+    private void warn(String message) {
+        android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_SHORT).show();
     }
 
     private void say(String s) { // diagnostic log, sent with "Отправить журнал"
@@ -846,7 +851,7 @@ public class MainActivity extends Activity implements Brain.Listener {
                 for (BluetoothGattService s : g.getServices()) say("Служба " + s.getUuid());
                 BluetoothGattService s = g.getService(SERVICE);
                 if (s == null) {
-                    status.setText("Нет нужной службы. Отправьте журнал");
+                    warn("Нет нужной службы. Отправьте журнал");
                     return;
                 }
                 writeChar = s.getCharacteristic(WRITE);
@@ -999,7 +1004,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         }
         WifiManager wm = getApplicationContext().getSystemService(WifiManager.class);
         if (!wm.isWifiEnabled()) {
-            status.setText("Включите Wi-Fi на телефоне");
+            warn("Включите Wi-Fi на телефоне");
             afterPhoto = null;
             return;
         }
@@ -1109,12 +1114,11 @@ public class MainActivity extends Activity implements Brain.Listener {
         else if (Build.VERSION.SDK_INT < 29) problem = "Нужен Android 10 или новее";
         else if (!wm.isWifiEnabled()) problem = "Включите Wi-Fi, чтобы выгрузить файлы";
         if (problem != null) {
-            albumScreen.status(problem);
+            warn(problem);
             return;
         }
         if (syncing) return;
         if (photoBusy || recording || thinking || (tts != null && tts.isSpeaking())) {
-            albumScreen.status("Выгружу, когда освобожусь");
             main.postDelayed(autoSync, 10000);
             return;
         }
@@ -1122,7 +1126,6 @@ public class MainActivity extends Activity implements Brain.Listener {
         photoBusy = true;
         wakeLock.acquire(180000);
         status.setText("Выгружаю файлы с очков…");
-        albumScreen.status("Подключаюсь к очкам, это около полуминуты…");
         openWifi.run();
     }
 
@@ -1136,8 +1139,8 @@ public class MainActivity extends Activity implements Brain.Listener {
         String result = ok ? "Выгружено новых файлов: " + saved
                 : "Не выгрузилось. Добавьте приложение в исключения VPN и попробуйте снова";
         say(result);
-        status.setText(result);
-        albumScreen.status(result);
+        if (!ok) warn(result);
+        albumScreen.refresh();
     }
 
     private void usePhoto(Bitmap b) {
@@ -1152,7 +1155,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         afterPhoto = null;
         if (next != null) {
             if (lastJpeg != null) next.run();
-            else status.setText("Фото не получилось, попробуйте ещё раз");
+            else warn("Фото не получилось, попробуйте ещё раз");
         }
     }
 
@@ -1333,19 +1336,19 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private boolean canAsk(boolean needsGlasses) {
         if (syncing) {
-            status.setText("Идёт выгрузка файлов. ■ — отменить");
+            warn("Идёт выгрузка файлов. ■ — отменить");
             return false;
         }
         if (useCloud && cloud.key.isEmpty()) {
-            status.setText("Добавьте ключ Gemini в настройках");
+            warn("Добавьте ключ Gemini в настройках");
             return false;
         }
         if (!useCloud && !brain.ready) {
-            status.setText("Модель ещё не готова");
+            warn("Модель ещё не готова");
             return false;
         }
         if (needsGlasses && !ready) {
-            status.setText("Сначала подключитесь к очкам");
+            warn("Сначала подключитесь к очкам");
             return false;
         }
         return !thinking && !modelBusy() && !recording && !photoBusy;
@@ -1436,7 +1439,7 @@ public class MainActivity extends Activity implements Brain.Listener {
             say("Распознано: " + said);
             if (said.isEmpty()) {
                 thinking = false;
-                status.setText("Не расслышал, повторите");
+                speak("Не расслышал, повторите.");
                 return;
             }
             route(said, jpeg, picture);
@@ -1546,7 +1549,7 @@ public class MainActivity extends Activity implements Brain.Listener {
             syncing = false;
             afterPhoto = null;
             status.setText("Отменено");
-            albumScreen.status("Отменено");
+            albumScreen.refresh();
         }
         sentence.setLength(0);
         if (tts != null) tts.stop();

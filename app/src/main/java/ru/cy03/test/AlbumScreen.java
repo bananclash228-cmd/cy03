@@ -58,7 +58,6 @@ final class AlbumScreen {
     private boolean selecting;
     private final String[] filters = {"Весь", "Фото", "Видео", "Запись"};
     private int filter;
-    private String note = "";
 
     AlbumScreen(Activity activity, Album album, Actions actions) {
         this.activity = activity;
@@ -97,8 +96,7 @@ final class AlbumScreen {
         return t;
     }
 
-    void status(String value) {
-        note = value;
+    void refresh() {
         if (view.getVisibility() == View.VISIBLE) show();
     }
 
@@ -126,7 +124,6 @@ final class AlbumScreen {
         full.setMargins(0, dp(10), 0, 0);
         page.addView(auto, full);
         page.addView(chip("Выгрузить сейчас", false, v -> actions.sync()), full);
-        if (!note.isEmpty()) page.addView(text(note, 14, muted), full);
 
         File[] files = album.files(filter);
         if (files.length == 0) {
