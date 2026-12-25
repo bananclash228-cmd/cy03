@@ -1080,6 +1080,8 @@ public class MainActivity extends Activity implements Brain.Listener {
         }
     }
 
+    private final Runnable askCount = () -> send(0x40);
+
     private final Runnable openWifiLater = () -> this.openWifi.run();
 
     private final Runnable shoot = () -> {
@@ -1088,8 +1090,6 @@ public class MainActivity extends Activity implements Brain.Listener {
         main.postDelayed(askCount, 1800);
         main.postDelayed(openWifiLater, 2500);
     };
-
-    private final Runnable askCount = () -> send(0x40);
 
     private final Runnable openWifi = () -> {
         awaitingSsid = true;
