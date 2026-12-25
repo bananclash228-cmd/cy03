@@ -60,6 +60,13 @@ final class Album {
         return all;
     }
 
+    /** Never copy this file (the photo taken for the AI), even if it stays on the glasses. */
+    synchronized void skip(String path, String size) {
+        Set<String> done = new HashSet<>(seen.getStringSet("done", Collections.emptySet()));
+        done.add(path + ":" + size);
+        seen.edit().putStringSet("done", done).commit();
+    }
+
     /** Runs on a background thread. Returns how many new files were saved. Nothing is deleted. */
     int sync(Network network, String host, BooleanSupplier cancelled) throws Exception {
         String list;

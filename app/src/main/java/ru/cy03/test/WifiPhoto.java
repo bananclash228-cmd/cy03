@@ -36,8 +36,11 @@ final class WifiPhoto {
     /** When set, all new files are copied into the album instead of fetching the newest photo. */
     Album album;
     int saved;
-    /** Set only when the newest photo is the one just taken for the AI: it is then removed from the glasses. */
-    volatile boolean deleteTaken;
+    /** The glasses stored one more file after the shot, so the newest photo is the AI's. */
+    volatile boolean countGrew;
+    long shotAt;
+    /** The AI photo is marked here so that it never gets into the album. */
+    Album skip;
     volatile boolean deleted;
     private int attempts;
 
@@ -93,9 +96,17 @@ final class WifiPhoto {
                         break;
                     }
                     String list = new String(get(network, host, "/app/getfilelist"), "UTF-8");
-                    String name = newest(list);
-                    if (name != null) photo = get(network, host, "/" + name);
-                    if (photo != null && deleteTaken && !finished) deleted = delete(network, host, name);
+                    JSONObject file = newest(list);
+                    if (file == null) continue;
+                    String name = file.optString("name");
+                    photo = get(network, host, "/" + name);
+                    // Only a photo that is certainly the new one is touched.
+                    if (countGrew || takenNow(name, shotAt)) {
+                        if (skip != null) skip.skip(name, file.optString("size"));
+                        if (!finished) deleted = delete(network, host, name);
+                    } else {
+                        note("Не уверен, что это новое фото, не удаляю: " + name);
+                    }
                     if (photo != null) break;
                 } catch (Exception e) {
                     error = e.toString();
@@ -117,27 +128,50 @@ final class WifiPhoto {
         });
     }
 
-    /** Removes that one file (the same request the stock app uses) and checks the list again. */
-    private static boolean delete(Network network, String host, String name) {
+    private void note(String text) {
+        main.post(() -> listener.note(text));
+    }
+
+    /** Photo names are the glasses' clock: within a minute of the shot means it is that shot. */
+    private static boolean takenNow(String name, long shotAt) {
+        String digits = base(name);
+        if (shotAt == 0 || digits.length() < 14) return false;
         try {
-            get(network, host, "/app/deletefile?file=" + Uri.encode(name, "/"));
-            return !new String(get(network, host, "/app/getfilelist"), "UTF-8").replace("\\/", "/")
-                    .contains("\"" + name + "\"");
-        } catch (Exception e) {
+            java.text.SimpleDateFormat format = new java.text.SimpleDateFormat("yyyyMMddHHmmss", java.util.Locale.ROOT);
+            format.setLenient(false);
+            return Math.abs(format.parse(digits.substring(0, 14)).getTime() - shotAt) < 60000;
+        } catch (java.text.ParseException e) {
             return false;
         }
     }
 
+    /** Removes that one file (the same request the stock app uses) and checks the list again. */
+    private boolean delete(Network network, String host, String name) {
+        for (String target : new String[]{name, base(name)}) {
+            try {
+                String reply = new String(get(network, host,
+                        "/app/deletefile?file=" + Uri.encode(target, "/")), "UTF-8").trim();
+                note("Удаление " + target + ": " + (reply.length() > 120 ? reply.substring(0, 120) : reply));
+                String list = new String(get(network, host, "/app/getfilelist"), "UTF-8");
+                if (!list.replace("\\/", "/").contains(base(name))) return true;
+            } catch (Exception e) {
+                note("Не удалось удалить " + target + ": " + e);
+            }
+        }
+        return false;
+    }
+
     /** Photo names are timestamps (EVENT/20260719184934739.jpg): the largest is the newest. */
-    private static String newest(String json) throws Exception {
+    private static JSONObject newest(String json) throws Exception {
         JSONArray folders = new JSONObject(json).getJSONArray("info");
-        String best = null;
+        JSONObject best = null;
         for (int i = 0; i < folders.length(); i++) {
             JSONArray files = folders.getJSONObject(i).optJSONArray("files");
             for (int j = 0; files != null && j < files.length(); j++) {
-                String name = files.getJSONObject(j).optString("name");
+                JSONObject file = files.getJSONObject(j);
+                String name = file.optString("name");
                 if (!name.toLowerCase().endsWith(".jpg")) continue;
-                if (best == null || base(name).compareTo(base(best)) > 0) best = name;
+                if (best == null || base(name).compareTo(base(best.optString("name"))) > 0) best = file;
             }
         }
         return best;

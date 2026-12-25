@@ -8,6 +8,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaPlayer;
 import android.os.Build;
+import android.util.LruCache;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.CheckBox;
@@ -45,6 +46,14 @@ final class AlbumScreen {
     private final ExecutorService thumbnails = Executors.newSingleThreadExecutor();
     private final int surface = 0x1FFFFFFF, ink = 0xFFF2F7F6, muted = 0xFF8FA5A0,
             line = 0x55FFFFFF, accent = 0xFF05FFEC;
+    /** Kept so that switching filters does not decode every photo again. */
+    private final LruCache<String, Bitmap> cache =
+            new LruCache<String, Bitmap>((int) (Runtime.getRuntime().maxMemory() / 16)) {
+                @Override
+                protected int sizeOf(String key, Bitmap value) {
+                    return value.getByteCount();
+                }
+            };
     private final Set<File> picked = new HashSet<>();
     private boolean selecting;
     private final String[] filters = {"Весь", "Фото", "Видео", "Запись"};
@@ -191,10 +200,17 @@ final class AlbumScreen {
             ImageView image = new ImageView(activity);
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
             box.addView(image, new FrameLayout.LayoutParams(-1, -1));
-            thumbnails.execute(() -> {
-                Bitmap b = decode(file, size);
-                activity.runOnUiThread(() -> image.setImageBitmap(b));
-            });
+            String key = file.getPath() + file.lastModified();
+            Bitmap ready = cache.get(key);
+            if (ready != null) {
+                image.setImageBitmap(ready);
+            } else {
+                thumbnails.execute(() -> {
+                    Bitmap b = decode(file, size);
+                    if (b != null) cache.put(key, b);
+                    activity.runOnUiThread(() -> image.setImageBitmap(b));
+                });
+            }
         } else {
             TextView label = text(Album.type(file.getName()) == Album.VIDEO ? "▶\nВидео" : "♪\nЗапись", 16, ink);
             label.setGravity(Gravity.CENTER);

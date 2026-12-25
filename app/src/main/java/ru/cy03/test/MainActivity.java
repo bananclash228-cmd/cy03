@@ -75,6 +75,7 @@ public class MainActivity extends Activity implements Brain.Listener {
     private int glassesCount = -1;
     /** File count before the AI photo, to be sure the shot really was stored. */
     private int countBeforeShot = -1;
+    private long shotAt;
     private final Runnable autoSync = () -> startSync(false);
     private BluetoothDevice lastDevice;
     private android.os.PowerManager.WakeLock wakeLock;
@@ -91,7 +92,10 @@ public class MainActivity extends Activity implements Brain.Listener {
     private Memory memory;
     private LinearLayout messages, memoryList;
     private ScrollView chat, settings, memoryScreen, home;
-    private TextView mainButton, photoChip, modeChip, homeMode, title, selectButton, connectButton;
+    private TextView mainButton, photoChip, modeChip, modelChip, linkText, batteryText, title, selectButton, connectButton;
+    private Switch geminiSwitch;
+    private String battery = "";
+    private long batteryAsked;
     private LinearLayout hint, chatPage, selectionBar;
     private Nav nav;
     private int tab;
@@ -358,11 +362,13 @@ public class MainActivity extends Activity implements Brain.Listener {
         LinearLayout page = column(20);
         page.addView(new Art(this, false), new LinearLayout.LayoutParams(-1, dp(260)));
         connectButton = button(page, "＋   Добавить устройство", v -> connect());
-        button(page, "Что я вижу?", v -> {
-            tab(1);
-            lookAndDescribe();
-        });
-        homeMode = button(page, "", v -> switchMode());
+        LinearLayout state = card(page);
+        linkText = text("", 18, ink());
+        linkText.setGravity(Gravity.CENTER);
+        state.addView(linkText, new LinearLayout.LayoutParams(-1, -2));
+        batteryText = text("", 40, accent());
+        batteryText.setGravity(Gravity.CENTER);
+        state.addView(batteryText, spaced(-1, 0, 6));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(page);
         return scroll;
@@ -394,7 +400,8 @@ public class MainActivity extends Activity implements Brain.Listener {
 
         LinearLayout chips = new LinearLayout(this);
         chips.setPadding(dp(14), 0, dp(14), 0);
-        chips.addView(chip("Что я вижу?", v -> lookAndDescribe()), spaced(-2, 0, 0));
+        modelChip = chip("", v -> geminiSwitch.toggle());
+        chips.addView(modelChip, spaced(-2, 0, 0));
         modeChip = chip("", v -> switchMode());
         chips.addView(modeChip, spaced(-2, 8, 0));
         page.addView(chips, new LinearLayout.LayoutParams(-1, -2));
@@ -446,6 +453,7 @@ public class MainActivity extends Activity implements Brain.Listener {
 
         LinearLayout ai = card(page);
         Switch gemini = toggle(ai, "Отвечает Gemini (через интернет)", useCloud);
+        geminiSwitch = gemini;
         LinearLayout keys = column(0);
         ai.addView(keys);
         EditText keyField = new EditText(this);
@@ -476,6 +484,7 @@ public class MainActivity extends Activity implements Brain.Listener {
             useCloud = on;
             getPreferences(MODE_PRIVATE).edit().putBoolean("cloud", on).apply();
             keys.setVisibility(on ? View.VISIBLE : View.GONE);
+            showToggles();
             ensureModel();
         });
 
@@ -577,7 +586,7 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private void showToggles() {
         modeChip.setText(detailedMode ? "Фото: подробное" : "Фото: быстрое");
-        homeMode.setText(modeChip.getText());
+        modelChip.setText(useCloud ? "Модель: Gemini" : "Модель: локальная");
         photoChip.setText(attachPhoto ? "✓ С фото" : "+ Фото");
         photoChip.setBackground(shape(attachPhoto ? 0x3305FFEC : surface(), 24, attachPhoto ? accent() : line()));
     }
@@ -599,6 +608,12 @@ public class MainActivity extends Activity implements Brain.Listener {
             showButton();
             int connect = ready ? View.GONE : View.VISIBLE;
             if (connectButton.getVisibility() != connect) connectButton.setVisibility(connect);
+            linkText.setText(ready ? "Очки подключены" : "Очки не подключены");
+            batteryText.setText(ready && !battery.isEmpty() ? battery + "%" : "—");
+            if (ready && !photoBusy && !recording && System.currentTimeMillis() - batteryAsked > 60000) {
+                batteryAsked = System.currentTimeMillis();
+                send(0x17, 0);
+            }
             main.postDelayed(this, 300);
         }
     };
@@ -890,6 +905,8 @@ public class MainActivity extends Activity implements Brain.Listener {
     private void onReady() {
         ready = true;
         status.setText("Подключено");
+        battery = "";
+        batteryAsked = System.currentTimeMillis();
         main.postDelayed(() -> {
             send(0x17, 0);   // battery
             send(0x55);      // firmware versions
@@ -934,8 +951,13 @@ public class MainActivity extends Activity implements Brain.Listener {
         if (cmd == 0x23 || cmd == 0x34) main.removeCallbacks(autoSync); // recording has started
         if (cmd == 0x42 && p.length >= 2) onCount(((p[0] & 0xFF) << 8) | (p[1] & 0xFF));
         if (cmd == 0x97 && !recording) wake();
-        if (cmd == 0x17 && p.length >= 2) {
-            status.setText("Подключено, заряд " + ((p[0] & 0x0F) * 10 + (p[1] & 0x0F)) + "%");
+        if (cmd == 0x17) {
+            StringBuilder digits = new StringBuilder(); // ASCII: "75", "100"
+            for (byte b : p) {
+                if (b < '0' || b > '9') break;
+                digits.append((char) b);
+            }
+            if (digits.length() > 0) battery = digits.toString();
         }
     }
 
@@ -984,9 +1006,10 @@ public class MainActivity extends Activity implements Brain.Listener {
         photoBusy = true;
         photoStarted = System.currentTimeMillis();
         lastBitmap = null;
-        status.setText("Подробное фото, это долго…");
-        speak("Снимаю подробное фото, подождите.");
+        status.setText("Снимаю фото, это долго…");
+        speak("Снимаю фото, подождите.");
         countBeforeShot = glassesCount;
+        shotAt = System.currentTimeMillis();
         send(0x22, 0x30); // stored on the glasses, full resolution
         main.postDelayed(askCount, 1800);
         main.postDelayed(openWifi, 2500);
@@ -1025,8 +1048,14 @@ public class MainActivity extends Activity implements Brain.Listener {
         });
         if (syncing) wifi.album = album;
         // The access point needs a while to appear after the command.
+        if (!syncing) {
+            wifi.shotAt = shotAt;
+            wifi.skip = album;
+            main.postDelayed(askCount, 8000); // the full photo may take a while to be stored
+        }
         main.postDelayed(joinWifi = () -> {
-            wifi.deleteTaken = !syncing && countBeforeShot >= 0 && glassesCount > countBeforeShot;
+            wifi.countGrew = !syncing && countBeforeShot >= 0 && glassesCount > countBeforeShot;
+            if (!syncing) say("Файлов на очках: было " + countBeforeShot + ", стало " + glassesCount);
             wifi.join(ssid);
         }, 12000);
     }
@@ -1369,14 +1398,6 @@ public class MainActivity extends Activity implements Brain.Listener {
         } else {
             listen.run();
         }
-    }
-
-    private void lookAndDescribe() {
-        if (!canAsk(true)) return;
-        status.setText("Снимаю…");
-        afterPhoto = () -> ask("Где снято это фото и какие предметы на нём видны? Перечисли самые заметные, "
-                + "только те, в которых уверен.", lastJpeg, null);
-        takePhoto();
     }
 
     private void textQuestion() {
