@@ -75,6 +75,8 @@ public class MainActivity extends Activity implements Brain.Listener {
     private PlannerScreen plannerScreen;
     private AlbumScreen albumScreen;
     private int glassesCount = -1;
+    /** Status flag of the glasses: a file transfer session is open, and no photos are taken then. */
+    private boolean importing;
     /** File count before the AI photo, to be sure the shot really was stored. */
     private int countBeforeShot = -1;
     private long shotAt;
@@ -965,6 +967,7 @@ public class MainActivity extends Activity implements Brain.Listener {
             send(0x17, 0);   // battery
             send(0x55);      // firmware versions
             send(0x95);      // supported features
+            send(0x44, 0x30, 0x01); // close a transfer left open earlier; this value keeps the files
             send(0x40);      // number of files on the glasses
         }, 1000);
     }
@@ -1002,6 +1005,11 @@ public class MainActivity extends Activity implements Brain.Listener {
         }
         say(String.format("← %02x: %s", cmd, hex(p)));
         if (cmd == 0x25 && awaitingSsid) onSsid(p);
+        if (cmd == 0x45 && p.length > 9) {
+            importing = p[9] == 1;
+            // Open although the app is not transferring anything: close it.
+            if (importing && wifi == null && !awaitingSsid && !photoBusy) send(0x44, 0x30, 0x01);
+        }
         if (cmd == 0x23 || cmd == 0x34) main.removeCallbacks(autoSync); // recording has started
         if (cmd == 0x42 && p.length >= 2) onCount(((p[0] & 0xFF) << 8) | (p[1] & 0xFF));
         if (cmd == 0x97 && !recording) wake();
@@ -1060,14 +1068,26 @@ public class MainActivity extends Activity implements Brain.Listener {
         photoBusy = true;
         photoStarted = System.currentTimeMillis();
         lastBitmap = null;
+        if (importing) say("Очки в режиме передачи файлов, закрываю его");
         status.setText("Снимаю фото, это долго…");
         speak("Снимаю фото, подождите.");
         countBeforeShot = glassesCount;
+        if (importing) {
+            send(0x44, 0x30, 0x01);
+            main.postDelayed(shoot, 1500);
+        } else {
+            shoot.run();
+        }
+    }
+
+    private final Runnable openWifiLater = () -> this.openWifi.run();
+
+    private final Runnable shoot = () -> {
         shotAt = System.currentTimeMillis();
         send(0x22, 0x30); // stored on the glasses, full resolution
         main.postDelayed(askCount, 1800);
-        main.postDelayed(openWifi, 2500);
-    }
+        main.postDelayed(openWifiLater, 2500);
+    };
 
     private final Runnable askCount = () -> send(0x40);
 
@@ -1119,6 +1139,8 @@ public class MainActivity extends Activity implements Brain.Listener {
     private void cancelDetailed() {
         main.removeCallbacks(askCount);
         main.removeCallbacks(openWifi);
+        main.removeCallbacks(shoot);
+        main.removeCallbacks(openWifiLater);
         main.removeCallbacks(ssidTimeout);
         if (joinWifi != null) main.removeCallbacks(joinWifi);
         if (wifi != null) wifi.cancel();
