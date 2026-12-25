@@ -124,7 +124,7 @@ final class PlannerScreen {
         List<String> notes = planner.notes();
         for (int i = 0; i < notes.size(); i++) {
             int index = i;
-            row(notes.get(i), null, () -> new AlertDialog.Builder(activity).setTitle("Удалить заметку?")
+            row((notes.size() - i) + ". " + notes.get(i), null, () -> new AlertDialog.Builder(activity).setTitle("Удалить заметку?")
                     .setPositiveButton("Удалить", (d, w) -> {
                         planner.removeNote(index);
                         show();

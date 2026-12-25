@@ -6,7 +6,10 @@ import java.util.regex.Pattern;
 
 /** "Запиши в заметки…", "поставь таймер…", "поставь будильник…" — recognised without the AI. */
 final class Commands {
-    static final int NOTE = 1, TIMER = 2, ALARM = 3;
+    static final int NOTE = 1, TIMER = 2, ALARM = 3, ASK_TIMER = 4, ASK_ALARM = 5,
+            COUNT_NOTES = 6, READ_NOTE = 7, READ_NOTES = 8;
+    /** "Последняя заметка". */
+    static final int LAST = -2;
 
     static final class Command {
         final int kind;
@@ -16,6 +19,8 @@ final class Commands {
         final long seconds;
         /** Alarm time; -1 if not understood. */
         final int hour, minute;
+        /** Which note to read, from 1; LAST for the newest. */
+        int number;
 
         Command(int kind, String text, long seconds, int hour, int minute) {
             this.kind = kind;
@@ -26,13 +31,21 @@ final class Commands {
         }
     }
 
-    private static final Pattern NOTE_WORDS = Pattern.compile("(?iu)(?<![а-яё])"
-            + "(?:(?:за|до)?пиши(?:те)?|добавь(?:те)?|сохрани(?:те)?|сделай(?:те)?|создай(?:те)?)"
-            + "[\\s,]+(?:мне[\\s,]+)?(?:(?:в[\\s]+)?(?:мои[\\s]+)?заметк(?:и|у|ах)|заметку)[\\s,:.\\-—]*");
-    private static final String VERB = "(?<![а-я])(?:постав\\p{L}*|заведи(?:те)?|включи(?:те)?|засеки(?:те)?"
-            + "|установи(?:те)?|запусти(?:те)?)[ ]+(?:мне )?";
-    private static final Pattern TIMER_WORDS = Pattern.compile(VERB + "таймер");
-    private static final Pattern ALARM_WORDS = Pattern.compile(VERB + "будильник|(?<![а-я])разбуди(?:те)?(?: меня)?");
+    private static final String WRITE = "(?:(?:за|на|до)?пиши(?:те)?|(?:за|на)писать|добав(?:ь|ьте|ить)"
+            + "|сохрани(?:те|ть)?|(?:с)?делай(?:те)?|создай(?:те)?|занеси(?:те)?|внеси(?:те)?|закинь(?:те)?"
+            + "|черкани(?:те)?|зафиксируй(?:те)?|запомни(?:те)?)";
+    private static final String NOTES = "(?:(?:(?:в|во)\\s+)?(?:мои\\s+|мой\\s+)?(?:заметк(?:и|у|ах)|блокнот(?:е)?)"
+            + "|(?:новую\\s+)?заметку)";
+    private static final Pattern NOTE_WORDS = Pattern.compile("(?iu)(?<![а-яё])(?:"
+            + WRITE + "[\\s,]+(?:(?:мне|себе|пожалуйста)[\\s,]+)?" + NOTES
+            + "|(?:в\\s+(?:мои\\s+)?(?:заметки|блокнот))[\\s,]+" + WRITE
+            + "|^\\W*(?:новая\\s+)?заметка(?=\\s*[:\\-—,]))(?![а-яё])[\\s,:.\\-—]*");
+    private static final String VERB = "(?<![а-я])(?:постав\\p{L}*|заведи(?:те)?|завести|включи(?:те)?|засеки(?:те)?"
+            + "|установи\\p{L}*|запусти(?:те)?|сделай(?:те)?|создай(?:те)?|добавь(?:те)?|нужен) (?:(?:мне|пожалуйста) )?";
+    private static final Pattern TIMER_WORDS = Pattern.compile(VERB + "таймер|^таймер(?= на )"
+            + "|(?<![а-я])(?:засеки(?:те)?|отсчитай(?:те)?|напомни(?:те)?(?: мне)?(?= через ))");
+    private static final Pattern ALARM_WORDS = Pattern.compile(VERB + "будильник|^будильник(?= на )"
+            + "|(?<![а-я])(?:разбуди(?:те)?|подними(?:те)?)(?: меня)?");
 
     private static final String[] UNITS = {"ноль", "один", "два", "три", "четыре", "пять", "шесть",
             "семь", "восемь", "девять", "десять", "одиннадцать", "двенадцать", "тринадцать",
@@ -43,6 +56,7 @@ final class Commands {
         Matcher note = NOTE_WORDS.matcher(said);
         if (note.find()) return new Command(NOTE, said.substring(note.end()).trim(), -1, -1, -1);
         String t = said.toLowerCase(Locale.ROOT).replace('ё', 'е').replace(",", " ").replaceAll("\\s+", " ").trim();
+        t = t.replaceAll("[?!]|\\.$", "").trim();
         Matcher timer = TIMER_WORDS.matcher(t);
         if (timer.find()) {
             return new Command(TIMER, "", duration(digits(t.substring(timer.end()))), -1, -1);
@@ -53,11 +67,56 @@ final class Commands {
             if (rest.contains("через")) return new Command(TIMER, "", duration(rest), -1, -1);
             return clock(rest);
         }
+        return question(digits(t));
+    }
+
+    private static boolean has(String t, String regex) {
+        return Pattern.compile("(?<![а-я])(?:" + regex + ")").matcher(t).find();
+    }
+
+    private static Command simple(int kind, int number) {
+        Command c = new Command(kind, "", -1, -1, -1);
+        c.number = number;
+        return c;
+    }
+
+    private static final String[] ORDINALS = {"перв", "втор", "трет", "четверт", "пят", "шест", "седьм",
+            "восьм", "девят", "десят"};
+
+    /** Questions about what is already set or written down. */
+    private static Command question(String t) {
+        String ask = "сколько|когда|во сколько|на сколько|какой|какое|какая|какие|что|есть ли|покажи|проверь|напомни|скажи|стоит|осталось";
+        if (has(t, "таймер") && has(t, ask)
+                || t.matches("(а )?сколько( еще| там)?( времени)?( еще)? осталось( времени)?")) {
+            return simple(ASK_TIMER, 0);
+        }
+        if (has(t, "будильник|разбудишь") && has(t, ask)) return simple(ASK_ALARM, 0);
+        if (!has(t, "замет(?:ка|ки|ку|ке|ок|ках)(?![а-я])")) return null;
+        if (has(t, "сколько|количество")) return simple(COUNT_NOTES, 0);
+        boolean read = has(t, "какая|какую|прочитай|прочти|зачитай|озвучь|покажи|напомни|скажи|что|открой|назови");
+        if (has(t, "последн(?:яя|юю|ей) замет")) return simple(READ_NOTE, LAST);
+        for (int i = 0; i < ORDINALS.length; i++) {
+            if (has(t, ORDINALS[i] + "(?:ая|ую|ья|ью|ой|ей) замет")) return simple(READ_NOTE, i + 1);
+        }
+        Matcher n = Pattern.compile("замет\\p{L}* (?:номер |под номером )?(\\d{1,3})|(\\d{1,3})(?:-?[яю]я?)? замет").matcher(t);
+        if (n.find() && (read || t.startsWith("замет"))) {
+            return simple(READ_NOTE, Integer.parseInt(n.group(1) != null ? n.group(1) : n.group(2)));
+        }
+        if (has(t, "(?:какие|прочитай|прочти|зачитай|озвучь|покажи|перечисли|открой|назови)(?: мне)?(?: все)?(?: мои| у меня)?(?: все)? замет")
+                || has(t, "(?:что|чего)(?: там| у меня)* в(?: моих)? заметках|мои заметки$")) {
+            return simple(READ_NOTES, 0);
+        }
         return null;
     }
 
     /** Replaces number words with digits: "двадцать пять минут" becomes "25 минут". */
     private static String digits(String t) {
+        String[] hours = {"первого", "второго", "третьего", "четвертого", "пятого", "шестого", "седьмого",
+                "восьмого", "девятого", "десятого", "одиннадцатого", "двенадцатого"};
+        for (int i = 0; i < hours.length; i++) {
+            t = t.replaceAll("(?<![а-я])(?:пол ?|половин[а-я] )" + hours[i], (i == 0 ? 12 : i) + ":30");
+        }
+        t = t.replace("полдень", "12:00").replace("полночь", "0:00");
         t = t.replace("полчаса", "30 минут").replace("пол часа", "30 минут")
                 .replace("полтора часа", "90 минут").replace("полторы минуты", "90 секунд")
                 .replaceAll("(?<![а-я])(одну|одна)(?![а-я])", "1").replaceAll("(?<![а-я])две(?![а-я])", "2");

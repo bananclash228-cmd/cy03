@@ -16,7 +16,7 @@ import android.speech.tts.TextToSpeech;
 
 import java.util.Locale;
 
-/** Rings until "Стоп" or for a minute: the phone plays a melody, the glasses say what happened. */
+/** The phone plays a sound until "Стоп" (a minute at most), the glasses say once what happened. */
 public class RingService extends Service {
     private final Handler main = new Handler(Looper.getMainLooper());
     private Ringtone ringtone;
@@ -27,7 +27,6 @@ public class RingService extends Service {
         @Override
         public void run() {
             if (tts != null) tts.speak(words, TextToSpeech.QUEUE_FLUSH, null, "ring");
-            main.postDelayed(this, 8000);
         }
     };
 
@@ -66,7 +65,7 @@ public class RingService extends Service {
             tts.setLanguage(new Locale("ru", "RU"));
             main.postDelayed(speak, 1500);
         });
-        main.postDelayed(this::stopSelf, 60000);
+        main.postDelayed(this::stopSelf, alarm ? 60000 : 15000);
         return START_NOT_STICKY;
     }
 

@@ -1461,7 +1461,9 @@ public class MainActivity extends Activity implements Brain.Listener {
     /** Notes, timers and alarms are done by the app itself. */
     private void run(Commands.Command c, String said) {
         String reply;
-        if (c.kind == Commands.NOTE) {
+        if (c.kind >= Commands.ASK_TIMER) {
+            reply = tell(c);
+        } else if (c.kind == Commands.NOTE) {
             if (c.text.isEmpty()) {
                 reply = "Что записать? Скажите всё одной фразой.";
             } else {
@@ -1489,6 +1491,34 @@ public class MainActivity extends Activity implements Brain.Listener {
         if (tab == 3) plannerScreen.show();
         startWork();
         say("Команда: " + said + " → " + reply);
+    }
+
+    /** Answers about timers, alarms and notes from what is stored. */
+    private String tell(Commands.Command c) {
+        if (c.kind == Commands.ASK_TIMER || c.kind == Commands.ASK_ALARM) {
+            boolean alarm = c.kind == Commands.ASK_ALARM;
+            List<String> found = new ArrayList<>();
+            long now = System.currentTimeMillis();
+            for (Planner.Ring r : planner.rings()) {
+                if (r.alarm != alarm || r.at <= now) continue;
+                found.add(alarm ? Planner.clockText(r.at) : Planner.lengthText((r.at - now + 999) / 1000));
+            }
+            if (found.isEmpty()) return alarm ? "Будильник не стоит." : "Таймер не стоит.";
+            String all = android.text.TextUtils.join(", и ", found);
+            return alarm ? "Будильник стоит на " + all + "." : "До конца таймера осталось " + all + ".";
+        }
+        List<String> notes = new ArrayList<>(planner.notes());
+        java.util.Collections.reverse(notes); // the first note is the oldest
+        if (notes.isEmpty()) return "Заметок пока нет.";
+        if (c.kind == Commands.COUNT_NOTES) return "Всего заметок: " + notes.size() + ".";
+        if (c.kind == Commands.READ_NOTE) {
+            int n = c.number == Commands.LAST ? notes.size() : c.number;
+            if (n < 1 || n > notes.size()) return "Такой заметки нет, всего заметок: " + notes.size() + ".";
+            return "Заметка " + n + ": " + notes.get(n - 1);
+        }
+        StringBuilder all = new StringBuilder("Всего заметок: " + notes.size() + ".");
+        for (int i = 0; i < notes.size(); i++) all.append(" Заметка ").append(i + 1).append(": ").append(notes.get(i)).append('.');
+        return all.toString();
     }
 
     /** Takes a photo first when the words ask for one and none is attached yet. */
@@ -1535,7 +1565,10 @@ public class MainActivity extends Activity implements Brain.Listener {
         firstChunk = true;
         String instruction = "Ты голосовой помощник в умных очках. Отвечай по-русски, коротко, "
                 + "1-3 предложения, без списков и значков. Фото с камеры может быть нечётким: "
-                + "не придумывай предметы, а если не уверен, так и скажи." + memory.forPrompt();
+                + "не придумывай предметы, а если не уверен, так и скажи. "
+                + "Заметки, таймеры и будильники делает само приложение, а не ты: не говори, что записал "
+                + "или поставил что-то. Если об этом просят, подскажи сказать «запиши в заметки …», "
+                + "«поставь таймер на …» или «поставь будильник на …»." + memory.forPrompt();
         if (useCloud) cloud.ask(text, jpeg, instruction);
         else brain.ask(text, jpeg, instruction);
     }
