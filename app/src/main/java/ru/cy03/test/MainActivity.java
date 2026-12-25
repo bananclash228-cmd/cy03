@@ -6,7 +6,7 @@ import android.app.Activity;
 import android.app.DownloadManager;
 import android.database.Cursor;
 import android.net.Uri;
-import android.widget.CheckBox;
+import android.widget.Switch;
 import android.net.wifi.WifiManager;
 import android.widget.EditText;
 import java.io.ByteArrayOutputStream;
@@ -27,7 +27,6 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -85,15 +84,17 @@ public class MainActivity extends Activity implements Brain.Listener {
     private Runnable afterPhoto, afterRecording;
     private byte[] lastJpeg, lastWav;
     private EditText question;
-    private CheckBox useGpu, wakePhoto;
-    private boolean attachPhoto, detailedMode, thinking, dark;
+    private boolean attachPhoto, detailedMode, thinking, usingGpu;
     private int questionNumber;
     private String currentQuestion;
     private Bitmap lastBitmap;
     private Memory memory;
     private LinearLayout messages, memoryList;
-    private ScrollView chat, settings, memoryScreen;
-    private TextView mainButton, photoChip, modeChip, hint;
+    private ScrollView chat, settings, memoryScreen, home;
+    private TextView mainButton, photoChip, modeChip, homeMode, title, selectButton, connectButton;
+    private LinearLayout hint, chatPage, selectionBar;
+    private Nav nav;
+    private int tab;
     private long ignoreWakeUntil, photoStarted;
     private WifiPhoto wifi;
     private boolean awaitingSsid;
@@ -128,22 +129,14 @@ public class MainActivity extends Activity implements Brain.Listener {
     private TextView status;
     private TextToSpeech tts;
     private boolean ttsReady;
-    private MediaPlayer player;
 
     @Override
     protected void onCreate(Bundle state) {
-        dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                == Configuration.UI_MODE_NIGHT_YES;
-        setTheme(dark ? android.R.style.Theme_DeviceDefault_NoActionBar
-                : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+        setTheme(android.R.style.Theme_DeviceDefault_NoActionBar);
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        getWindow().setStatusBarColor(background());
-        getWindow().setNavigationBarColor(background());
-        if (!dark) {
-            getWindow().getDecorView().setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        }
+        getWindow().setStatusBarColor(0xFF183029);
+        getWindow().setNavigationBarColor(0xFF121616);
         memory = new Memory(getSharedPreferences("memory", MODE_PRIVATE));
         detailedMode = getPreferences(MODE_PRIVATE).getBoolean("detailed", false);
         useCloud = getPreferences(MODE_PRIVATE).getBoolean("cloud", false);
@@ -176,33 +169,42 @@ public class MainActivity extends Activity implements Brain.Listener {
                 ? checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 : checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED;
         if (permitted) connect();
+        ensureModel();
+    }
+
+    /** The local model is downloaded and loaded by itself whenever it is the chosen one. */
+    private void ensureModel() {
         if (useCloud) {
             showModel();
             return;
         }
-        if (getPreferences(MODE_PRIVATE).getBoolean("loading", false)) {
-            modelStatus.setText("Прошлый запуск модели прервался. Загрузите её в настройках");
-        } else if (modelFile().exists() && getPreferences(MODE_PRIVATE).getLong("download", -1) == -1) {
-            loadModel();
+        if (brain.ready || brain.loading) {
+            showModel();
+        } else if (getPreferences(MODE_PRIVATE).getLong("download", -1) != -1) {
+            main.removeCallbacks(downloadPoll);
+            main.post(downloadPoll);
+        } else if (!modelFile().exists()) {
+            download();
+        } else {
+            // GPU, unless the previous load ended the app.
+            loadModel(!getPreferences(MODE_PRIVATE).getBoolean("loading", false));
         }
     }
 
     // ---------- Screen ----------
 
-    private int background() { return dark ? 0xFF262624 : 0xFFFAF9F5; }
-    private int surface() { return dark ? 0xFF30302E : 0xFFFFFFFF; }
-    private int soft() { return dark ? 0xFF3D3D3A : 0xFFF0EEE6; }
-    private int ink() { return dark ? 0xFFFAF9F5 : 0xFF1F1E1D; }
-    private int muted() { return dark ? 0xFFA6A39A : 0xFF73726C; }
-    private int line() { return dark ? 0xFF454540 : 0xFFE5E3DA; }
-    private int accent() { return dark ? 0xFFD97757 : 0xFFC96442; }
+    private int surface() { return 0x1FFFFFFF; }
+    private int ink() { return 0xFFF2F7F6; }
+    private int muted() { return 0xFF8FA5A0; }
+    private int line() { return 0x55FFFFFF; }
+    private int accent() { return 0xFF05FFEC; }
 
     private int dp(int v) {
         return (int) (v * getResources().getDisplayMetrics().density);
     }
 
     private GradientDrawable shape(int color, int radius, int border) {
-        GradientDrawable d = new GradientDrawable(); // one solid colour, no gradient
+        GradientDrawable d = new GradientDrawable();
         d.setColor(color);
         d.setCornerRadius(dp(radius));
         if (border != 0) d.setStroke(dp(1), border);
@@ -219,8 +221,8 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private TextView chip(String label, View.OnClickListener action) {
         TextView t = text(label, 14, ink());
-        t.setPadding(dp(14), dp(9), dp(14), dp(9));
-        t.setBackground(shape(surface(), 20, line()));
+        t.setPadding(dp(16), dp(10), dp(16), dp(10));
+        t.setBackground(shape(surface(), 24, line()));
         t.setOnClickListener(action);
         return t;
     }
@@ -238,53 +240,62 @@ public class MainActivity extends Activity implements Brain.Listener {
         return p;
     }
 
-    private void button(LinearLayout parent, String label, View.OnClickListener action) {
+    private TextView button(LinearLayout parent, String label, View.OnClickListener action) {
         TextView t = chip(label, action);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(dp(14), dp(13), dp(14), dp(13));
-        t.setBackground(shape(surface(), 12, line()));
+        t.setPadding(dp(16), dp(15), dp(16), dp(15));
+        t.setBackground(shape(surface(), 28, line()));
         parent.addView(t, spaced(-1, 0, 10));
+        return t;
     }
 
-    private void heading(LinearLayout parent, String label) {
-        parent.addView(text(label, 13, muted()), spaced(-1, 0, 22));
+    private LinearLayout card(LinearLayout parent) {
+        LinearLayout c = column(16);
+        c.setBackground(shape(0x14FFFFFF, 28, line()));
+        parent.addView(c, spaced(-1, 0, 14));
+        return c;
+    }
+
+    private Switch toggle(LinearLayout parent, String label, boolean on) {
+        Switch t = new Switch(this);
+        t.setText(label);
+        t.setTextSize(16);
+        t.setTextColor(ink());
+        t.setChecked(on);
+        t.setPadding(0, dp(8), 0, dp(8));
+        parent.addView(t, spaced(-1, 0, 0));
+        return t;
     }
 
     private void buildScreen() {
         LinearLayout root = column(0);
-        root.setBackgroundColor(background());
+        GradientDrawable glow = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF183029, 0xFF15211F, 0xFF121616});
+        root.setBackground(glow);
 
         LinearLayout header = new LinearLayout(this);
-        header.setPadding(dp(16), dp(10), dp(12), dp(10));
+        header.setPadding(dp(20), dp(14), dp(16), dp(6));
         header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout titles = column(0);
-        titles.addView(text("Мои очки", 20, ink()));
+        title = text("", 26, ink());
+        titles.addView(title);
         status = text("Очки не подключены", 13, muted());
         titles.addView(status);
         modelStatus = text("", 13, muted());
         titles.addView(modelStatus);
         header.addView(titles, new LinearLayout.LayoutParams(0, -2, 1));
-        header.addView(chip("Память", v -> open(memoryScreen)), spaced(-2, 8, 0));
-        header.addView(chip("Настройки", v -> open(settings)), spaced(-2, 8, 0));
+        selectButton = text("✓", 20, ink());
+        selectButton.setGravity(Gravity.CENTER);
+        selectButton.setBackground(shape(surface(), 24, line()));
+        selectButton.setOnClickListener(v -> albumScreen.select(!albumScreen.selecting()));
+        header.addView(selectButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
         root.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
         FrameLayout content = new FrameLayout(this);
-        chat = new ScrollView(this);
-        messages = column(16);
-        hint = text("Скажите «Hey Star» или нажмите на микрофон.\n\n"
-                + "Скажите «запомни, что…», и я это сохраню.", 17, muted());
-        hint.setGravity(Gravity.CENTER);
-        messages.addView(hint, spaced(-1, 0, 60));
-        chat.addView(messages);
-        content.addView(chat, new FrameLayout.LayoutParams(-1, -1));
-        settings = buildSettings();
-        content.addView(settings, new FrameLayout.LayoutParams(-1, -1));
-        memoryScreen = new ScrollView(this);
-        memoryList = column(16);
-        memoryScreen.addView(memoryList);
-        memoryScreen.setBackgroundColor(background());
-        memoryScreen.setVisibility(View.GONE);
-        content.addView(memoryScreen, new FrameLayout.LayoutParams(-1, -1));
+        home = buildHome();
+        content.addView(home, new FrameLayout.LayoutParams(-1, -1));
+        chatPage = buildChat();
+        content.addView(chatPage, new FrameLayout.LayoutParams(-1, -1));
         albumScreen = new AlbumScreen(this, album, new AlbumScreen.Actions() {
             @Override
             public void sync() {
@@ -292,33 +303,104 @@ public class MainActivity extends Activity implements Brain.Listener {
             }
 
             @Override
-            public void close() {
-                open(null);
+            public void selecting(boolean on) {
+                selectionBar.setVisibility(on ? View.VISIBLE : View.GONE);
+                nav.setVisibility(on ? View.GONE : View.VISIBLE);
+                selectButton.setTextColor(on ? 0xFF061211 : ink());
+                selectButton.setBackground(shape(on ? accent() : surface(), 24, line()));
             }
-        }, new int[]{background(), surface(), ink(), muted(), line(), accent()});
+        });
         content.addView(albumScreen.view, new FrameLayout.LayoutParams(-1, -1));
+        settings = buildSettings();
+        content.addView(settings, new FrameLayout.LayoutParams(-1, -1));
+        memoryScreen = new ScrollView(this);
+        memoryList = column(16);
+        memoryScreen.addView(memoryList);
+        content.addView(memoryScreen, new FrameLayout.LayoutParams(-1, -1));
         root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        LinearLayout chips = new LinearLayout(this);
-        chips.setPadding(dp(12), 0, dp(12), 0);
-        chips.addView(chip("Альбом", v -> open(albumScreen.view)), spaced(-2, 0, 0));
-        chips.addView(chip("Что я вижу?", v -> {
-            open(null);
-            lookAndDescribe();
-        }), spaced(-2, 8, 0));
-        modeChip = chip("", v -> {
-            detailedMode = !detailedMode;
-            getPreferences(MODE_PRIVATE).edit().putBoolean("detailed", detailedMode).apply();
-            showToggles();
+        nav = new Nav(this, this::tab);
+        LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(-1, dp(62));
+        np.setMargins(dp(14), dp(4), dp(14), dp(12));
+        root.addView(nav, np);
+
+        selectionBar = new LinearLayout(this);
+        selectionBar.setBackground(shape(0xFF050707, 31, 0));
+        action("↓\nСкачать", ink(), v -> albumScreen.downloadSelected());
+        action("✕\nУдалить", 0xFFFF5A52, v -> albumScreen.deleteSelected());
+        action("✓\nВыбрать все", ink(), v -> albumScreen.selectAll());
+        selectionBar.setVisibility(View.GONE);
+        root.addView(selectionBar, np);
+
+        // With the keyboard open the bar would only take room from the chat.
+        root.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+            android.graphics.Rect visible = new android.graphics.Rect();
+            root.getWindowVisibleDisplayFrame(visible);
+            boolean keyboard = root.getRootView().getHeight() - visible.bottom > dp(150);
+            int wanted = keyboard || albumScreen.selecting() ? View.GONE : View.VISIBLE;
+            if (nav.getVisibility() != wanted) nav.setVisibility(wanted);
         });
+
+        showToggles();
+        showButton();
+        setContentView(root);
+        tab(0);
+    }
+
+    private void action(String label, int color, View.OnClickListener listener) {
+        TextView t = text(label, 13, color);
+        t.setGravity(Gravity.CENTER);
+        t.setOnClickListener(listener);
+        selectionBar.addView(t, new LinearLayout.LayoutParams(0, -1, 1));
+    }
+
+    private ScrollView buildHome() {
+        LinearLayout page = column(20);
+        page.addView(new Art(this, false), new LinearLayout.LayoutParams(-1, dp(260)));
+        connectButton = button(page, "＋   Добавить устройство", v -> connect());
+        button(page, "Что я вижу?", v -> {
+            tab(1);
+            lookAndDescribe();
+        });
+        homeMode = button(page, "", v -> switchMode());
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(page);
+        return scroll;
+    }
+
+    private void switchMode() {
+        detailedMode = !detailedMode;
+        getPreferences(MODE_PRIVATE).edit().putBoolean("detailed", detailedMode).apply();
+        showToggles();
+    }
+
+    private LinearLayout buildChat() {
+        LinearLayout page = column(0);
+        chat = new ScrollView(this);
+        messages = column(16);
+        hint = column(0);
+        hint.setGravity(Gravity.CENTER_HORIZONTAL);
+        hint.addView(new Art(this, true), new LinearLayout.LayoutParams(dp(170), dp(170)));
+        TextView empty = text("Пока нет разговоров", 18, ink());
+        empty.setGravity(Gravity.CENTER);
+        hint.addView(empty, spaced(-1, 0, 18));
+        TextView how = text("Скажите «Hey Star» или нажмите на микрофон.\n"
+                + "«Запомни, что…» — и я это сохраню.", 14, muted());
+        how.setGravity(Gravity.CENTER);
+        hint.addView(how, spaced(-1, 0, 8));
+        messages.addView(hint, spaced(-1, 0, 40));
+        chat.addView(messages);
+        page.addView(chat, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout chips = new LinearLayout(this);
+        chips.setPadding(dp(14), 0, dp(14), 0);
+        chips.addView(chip("Что я вижу?", v -> lookAndDescribe()), spaced(-2, 0, 0));
+        modeChip = chip("", v -> switchMode());
         chips.addView(modeChip, spaced(-2, 8, 0));
-        android.widget.HorizontalScrollView chipScroll = new android.widget.HorizontalScrollView(this);
-        chipScroll.setHorizontalScrollBarEnabled(false);
-        chipScroll.addView(chips);
-        root.addView(chipScroll, new LinearLayout.LayoutParams(-1, -2));
+        page.addView(chips, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout input = column(8);
-        input.setBackground(shape(surface(), 24, line()));
+        input.setBackground(shape(surface(), 28, line()));
         question = new EditText(this);
         question.setHint("Спросите что-нибудь…");
         question.setHintTextColor(muted());
@@ -344,64 +426,36 @@ public class MainActivity extends Activity implements Brain.Listener {
         });
         row.addView(photoChip);
         row.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-        mainButton = text("", 20, 0xFFFFFFFF);
+        mainButton = text("", 20, 0xFF061211);
         mainButton.setGravity(Gravity.CENTER);
         mainButton.setOnClickListener(v -> pressMain());
         row.addView(mainButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
         input.addView(row, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(-1, -2);
-        ip.setMargins(dp(12), dp(10), dp(12), dp(12));
-        root.addView(input, ip);
-
-        showToggles();
-        showButton();
-        setContentView(root);
+        ip.setMargins(dp(14), dp(10), dp(14), dp(6));
+        page.addView(input, ip);
+        return page;
     }
 
     private ScrollView buildSettings() {
         LinearLayout page = column(16);
-        heading(page, "Очки");
-        button(page, "Подключиться заново", v -> connect());
-        wakePhoto = new CheckBox(this);
-        wakePhoto.setText("По «Hey Star» ещё и делать фото");
-        wakePhoto.setTextColor(ink());
-        wakePhoto.setChecked(getPreferences(MODE_PRIVATE).getBoolean("wakePhoto", false));
-        wakePhoto.setOnCheckedChangeListener((v, on) ->
-                getPreferences(MODE_PRIVATE).edit().putBoolean("wakePhoto", on).apply());
-        page.addView(wakePhoto, spaced(-1, 0, 10));
-        CheckBox work = new CheckBox(this);
-        work.setText("Работать в фоне и с выключенным экраном");
-        work.setTextColor(ink());
-        work.setChecked(getPreferences(MODE_PRIVATE).getBoolean("background", true));
-        work.setOnCheckedChangeListener((v, on) -> {
-            getPreferences(MODE_PRIVATE).edit().putBoolean("background", on).apply();
-            if (on) startWork();
-            else stopService(new Intent(this, KeepAlive.class));
-        });
-        page.addView(work, spaced(-1, 0, 10));
-        button(page, "Настройки Android для приложения", v -> startActivity(new Intent(
-                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:" + getPackageName()))));
-        heading(page, "Кто отвечает");
-        CheckBox gemini = new CheckBox(this);
-        gemini.setText("Gemini через интернет (вместо локальной модели)");
-        gemini.setTextColor(ink());
-        gemini.setChecked(useCloud);
-        gemini.setOnCheckedChangeListener((v, on) -> {
-            stopAnswer();
-            useCloud = on;
-            getPreferences(MODE_PRIVATE).edit().putBoolean("cloud", on).apply();
-            showModel();
-        });
-        page.addView(gemini, spaced(-1, 0, 6));
+
+        LinearLayout mem = card(page);
+        mem.addView(text("Память   ›", 17, ink()));
+        mem.setOnClickListener(v -> openMemory());
+
+        LinearLayout ai = card(page);
+        Switch gemini = toggle(ai, "Отвечает Gemini (через интернет)", useCloud);
+        LinearLayout keys = column(0);
+        ai.addView(keys);
         EditText keyField = new EditText(this);
         keyField.setHint(cloud.key.isEmpty() ? "Вставьте ключ Gemini API" : "Ключ сохранён");
         keyField.setTextColor(ink());
         keyField.setHintTextColor(muted());
         keyField.setInputType(android.text.InputType.TYPE_CLASS_TEXT
                 | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        page.addView(keyField, spaced(-1, 0, 6));
-        button(page, "Сохранить ключ", v -> {
+        keys.addView(keyField, spaced(-1, 0, 6));
+        button(keys, "Сохранить ключ", v -> {
             String value = keyField.getText().toString().trim();
             if (value.isEmpty()) return;
             cloud.key = value;
@@ -410,48 +464,66 @@ public class MainActivity extends Activity implements Brain.Listener {
             keyField.setHint("Ключ сохранён");
             showModel();
         });
-        button(page, "Удалить ключ", v -> {
+        button(keys, "Удалить ключ", v -> {
             cloud.key = "";
             getPreferences(MODE_PRIVATE).edit().remove("key").apply();
             keyField.setHint("Вставьте ключ Gemini API");
             showModel();
         });
-        heading(page, "Локальная модель");
-        useGpu = new CheckBox(this);
-        useGpu.setText("Ускорять на GPU (если вылетает, выключите)");
-        useGpu.setTextColor(ink());
-        useGpu.setChecked(getPreferences(MODE_PRIVATE).getBoolean("gpu", false));
-        page.addView(useGpu, spaced(-1, 0, 6));
-        button(page, "Загрузить модель", v -> loadModel());
-        button(page, "Скачать модель (2,6 ГБ)", v -> download());
-        heading(page, "Проверка");
-        button(page, "Проверить звук", v -> speak("Звук работает."));
-        button(page, "Прослушать мой вопрос", v -> play());
-        button(page, "Отправить журнал", v -> share());
-        button(page, "Назад к чату", v -> open(null));
+        keys.setVisibility(useCloud ? View.VISIBLE : View.GONE);
+        gemini.setOnCheckedChangeListener((v, on) -> {
+            stopAnswer();
+            useCloud = on;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("cloud", on).apply();
+            keys.setVisibility(on ? View.VISIBLE : View.GONE);
+            ensureModel();
+        });
+
+        LinearLayout other = card(page);
+        Switch work = toggle(other, "Работать в фоне",
+                getPreferences(MODE_PRIVATE).getBoolean("background", true));
+        work.setOnCheckedChangeListener((v, on) -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("background", on).apply();
+            if (on) startWork();
+            else stopService(new Intent(this, KeepAlive.class));
+        });
+        button(other, "Отправить журнал", v -> share());
+
         ScrollView scroll = new ScrollView(this);
         scroll.addView(page);
-        scroll.setBackgroundColor(background());
-        scroll.setVisibility(View.GONE);
         return scroll;
     }
 
-    private void open(View panel) {
-        settings.setVisibility(panel == settings ? View.VISIBLE : View.GONE);
-        memoryScreen.setVisibility(panel == memoryScreen ? View.VISIBLE : View.GONE);
-        if (panel == memoryScreen) showMemory();
-        albumScreen.view.setVisibility(panel == albumScreen.view ? View.VISIBLE : View.GONE);
-        if (panel == albumScreen.view) albumScreen.show();
+    private void tab(int index) {
+        View[] pages = {home, chatPage, albumScreen.view, settings};
+        boolean changed = index != tab || pages[index].getVisibility() != View.VISIBLE;
+        tab = index;
+        if (albumScreen.selecting()) albumScreen.select(false);
+        memoryScreen.setVisibility(View.GONE);
+        for (int i = 0; i < pages.length; i++) pages[i].setVisibility(i == index ? View.VISIBLE : View.GONE);
+        if (changed) {
+            pages[index].setAlpha(0);
+            pages[index].animate().alpha(1).setDuration(220);
+        }
+        title.setText(new String[]{"Мои очки", "Чат ИИ", "Альбом", "Настройки"}[index]);
+        selectButton.setVisibility(index == 2 ? View.VISIBLE : View.GONE);
+        if (index == 2) albumScreen.show();
+        nav.select(index);
+    }
+
+    private void openMemory() {
+        settings.setVisibility(View.GONE);
+        memoryScreen.setVisibility(View.VISIBLE);
+        title.setText("Память");
+        showMemory();
     }
 
     @Override
     public void onBackPressed() {
-        if (settings.getVisibility() == View.VISIBLE || memoryScreen.getVisibility() == View.VISIBLE
-                || albumScreen.view.getVisibility() == View.VISIBLE) {
-            open(null);
-        } else {
-            super.onBackPressed();
-        }
+        if (albumScreen.selecting()) albumScreen.select(false);
+        else if (memoryScreen.getVisibility() == View.VISIBLE) tab(3);
+        else if (tab != 0) tab(0);
+        else super.onBackPressed();
     }
 
     private void showMemory() {
@@ -488,14 +560,13 @@ public class MainActivity extends Activity implements Brain.Listener {
             memory.turns.clear();
             memory.save();
             showHistory();
-            open(null);
+            tab(1);
         }));
         button(memoryList, "Забыть всё обо мне", v -> confirm("Удалить всё, что я запомнил?", () -> {
             memory.facts.clear();
             memory.save();
             showMemory();
         }));
-        button(memoryList, "Назад к чату", v -> open(null));
     }
 
     private void confirm(String title, Runnable yes) {
@@ -506,8 +577,9 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private void showToggles() {
         modeChip.setText(detailedMode ? "Фото: подробное" : "Фото: быстрое");
+        homeMode.setText(modeChip.getText());
         photoChip.setText(attachPhoto ? "✓ С фото" : "+ Фото");
-        photoChip.setBackground(shape(attachPhoto ? soft() : surface(), 20, attachPhoto ? accent() : line()));
+        photoChip.setBackground(shape(attachPhoto ? 0x3305FFEC : surface(), 24, attachPhoto ? accent() : line()));
     }
 
     private boolean working() {
@@ -525,12 +597,13 @@ public class MainActivity extends Activity implements Brain.Listener {
         @Override
         public void run() {
             showButton();
+            int connect = ready ? View.GONE : View.VISIBLE;
+            if (connectButton.getVisibility() != connect) connectButton.setVisibility(connect);
             main.postDelayed(this, 300);
         }
     };
 
     private void pressMain() {
-        open(null);
         if (recording) stopRecord();
         else if (working()) stopAnswer();
         else if (question.getText().toString().trim().length() > 0) textQuestion();
@@ -543,7 +616,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         LinearLayout box = column(0);
         if (mine) {
             box.setPadding(dp(14), dp(10), dp(14), dp(10));
-            box.setBackground(shape(soft(), 18, 0));
+            box.setBackground(shape(0x2605FFEC, 22, 0));
         }
         if (picture != null) {
             android.widget.ImageView view = new android.widget.ImageView(this);
@@ -568,7 +641,7 @@ public class MainActivity extends Activity implements Brain.Listener {
 
     private void showHistory() {
         messages.removeAllViews();
-        messages.addView(hint, spaced(-1, 0, 60));
+        messages.addView(hint, spaced(-1, 0, 40));
         hint.setVisibility(View.VISIBLE);
         answerView = null;
         for (Memory.Turn turn : memory.turns) {
@@ -1124,26 +1197,6 @@ public class MainActivity extends Activity implements Brain.Listener {
         if (next != null) next.run();
     }
 
-    private void play() {
-        if (lastWav == null) {
-            say("Сначала задайте вопрос голосом");
-            return;
-        }
-        try {
-            File file = new File(getCacheDir(), "mic.wav");
-            try (FileOutputStream out = new FileOutputStream(file)) {
-                out.write(lastWav);
-            }
-            if (player != null) player.release();
-            player = new MediaPlayer();
-            player.setDataSource(file.getAbsolutePath());
-            player.prepare();
-            player.start();
-        } catch (Exception e) {
-            say("Не удалось проиграть: " + e);
-        }
-    }
-
     // ---------- Model ----------
 
     private File modelFile() {
@@ -1195,6 +1248,7 @@ public class MainActivity extends Activity implements Brain.Listener {
                 if (state == DownloadManager.STATUS_SUCCESSFUL) {
                     getPreferences(MODE_PRIVATE).edit().remove("download").apply();
                     modelStatus.setText("Модель скачана");
+                    ensureModel();
                     return;
                 }
                 if (state == DownloadManager.STATUS_FAILED) {
@@ -1216,16 +1270,12 @@ public class MainActivity extends Activity implements Brain.Listener {
         say(text);
     }
 
-    private void loadModel() {
-        if (getPreferences(MODE_PRIVATE).getLong("download", -1) != -1 || !modelFile().exists()) {
-            modelStatus.setText("Сначала дождитесь загрузки модели");
-            return;
-        }
+    private void loadModel(boolean gpu) {
         if (brain.loading || brain.busy) return;
+        usingGpu = gpu;
         modelStatus.setText("Загружаю модель, это может занять минуту…");
-        getPreferences(MODE_PRIVATE).edit()
-                .putBoolean("gpu", useGpu.isChecked()).putBoolean("loading", true).commit();
-        brain.load(this, modelFile(), useGpu.isChecked());
+        getPreferences(MODE_PRIVATE).edit().putBoolean("loading", true).commit();
+        brain.load(this, modelFile(), gpu);
     }
 
     private boolean modelBusy() {
@@ -1247,6 +1297,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         modelStatus.setText(ok ? "Модель готова" : "Модель не загрузилась, см. журнал");
         if (useCloud) showModel();
         say(info);
+        if (!ok && usingGpu && !useCloud) loadModel(false);
     }
 
     // ---------- Questions ----------
@@ -1280,17 +1331,8 @@ public class MainActivity extends Activity implements Brain.Listener {
             return;
         }
         tts.stop();
-        boolean photoToo = wakePhoto.isChecked();
-        afterRecording = () -> {
-            byte[] wav = lastWav;
-            if (photoToo) {
-                status.setText("Снимаю…");
-                afterPhoto = () -> ask(null, lastJpeg, wav);
-                takePhoto();
-            } else {
-                ask(null, null, wav);
-            }
-        };
+        // Whether a photo is needed is decided from the words, see route().
+        afterRecording = () -> ask(null, null, lastWav);
         voice.clear();
         recording = true;
         stopping = false;
@@ -1504,7 +1546,7 @@ public class MainActivity extends Activity implements Brain.Listener {
         stopService(new Intent(this, KeepAlive.class));
         wakeLock.release();
         if (tts != null) tts.shutdown();
-        if (player != null) player.release();
+        
         super.onDestroy();
     }
 }

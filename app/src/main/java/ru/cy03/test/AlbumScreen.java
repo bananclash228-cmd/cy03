@@ -22,6 +22,11 @@ import android.widget.Toast;
 import android.widget.VideoView;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -29,7 +34,7 @@ import java.util.concurrent.Executors;
 final class AlbumScreen {
     interface Actions {
         void sync();
-        void close();
+        void selecting(boolean on);
     }
 
     final ScrollView view;
@@ -38,23 +43,19 @@ final class AlbumScreen {
     private final Actions actions;
     private final LinearLayout page;
     private final ExecutorService thumbnails = Executors.newSingleThreadExecutor();
-    private final int background, surface, ink, muted, line, accent;
+    private final int surface = 0x1FFFFFFF, ink = 0xFFF2F7F6, muted = 0xFF8FA5A0,
+            line = 0x55FFFFFF, accent = 0xFF05FFEC;
+    private final Set<File> picked = new HashSet<>();
+    private boolean selecting;
     private final String[] filters = {"Весь", "Фото", "Видео", "Запись"};
     private int filter;
     private String note = "";
 
-    AlbumScreen(Activity activity, Album album, Actions actions, int[] colors) {
+    AlbumScreen(Activity activity, Album album, Actions actions) {
         this.activity = activity;
         this.album = album;
         this.actions = actions;
-        background = colors[0];
-        surface = colors[1];
-        ink = colors[2];
-        muted = colors[3];
-        line = colors[4];
-        accent = colors[5];
         view = new ScrollView(activity);
-        view.setBackgroundColor(background);
         view.setVisibility(View.GONE);
         page = new LinearLayout(activity);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -75,12 +76,12 @@ final class AlbumScreen {
     }
 
     private TextView chip(String label, boolean selected, View.OnClickListener action) {
-        TextView t = text(label, 14, selected ? 0xFFFFFFFF : ink);
+        TextView t = text(label, 14, selected ? 0xFF061211 : ink);
         t.setGravity(Gravity.CENTER);
         t.setPadding(dp(10), dp(10), dp(10), dp(10));
         GradientDrawable d = new GradientDrawable(); // solid colour
         d.setColor(selected ? accent : surface);
-        d.setCornerRadius(dp(20));
+        d.setCornerRadius(dp(24));
         d.setStroke(dp(1), selected ? accent : line);
         t.setBackground(d);
         t.setOnClickListener(action);
@@ -131,7 +132,40 @@ final class AlbumScreen {
             for (File file : files) grid.addView(cell(file, size), cellParams(size));
             page.addView(grid, full);
         }
-        page.addView(chip("Назад к чату", false, v -> actions.close()), full);
+    }
+
+    boolean selecting() { return selecting; }
+
+    void select(boolean on) {
+        selecting = on;
+        picked.clear();
+        actions.selecting(on);
+        show();
+    }
+
+    void selectAll() {
+        File[] files = album.files(filter);
+        boolean all = files.length > 0 && picked.size() == files.length;
+        picked.clear();
+        if (!all) Collections.addAll(picked, files);
+        show();
+    }
+
+    void downloadSelected() {
+        if (picked.isEmpty()) {
+            toast("Выберите файлы");
+            return;
+        }
+        export(new ArrayList<>(picked));
+        select(false);
+    }
+
+    void deleteSelected() {
+        if (picked.isEmpty()) {
+            toast("Выберите файлы");
+            return;
+        }
+        confirmDelete(new ArrayList<>(picked));
     }
 
     private GridLayout.LayoutParams cellParams(int size) {
@@ -145,7 +179,14 @@ final class AlbumScreen {
     private View cell(File file, int size) {
         FrameLayout box = new FrameLayout(activity);
         box.setBackgroundColor(surface);
-        box.setOnClickListener(v -> menu(file));
+        box.setOnClickListener(v -> {
+            if (!selecting) {
+                menu(file);
+                return;
+            }
+            if (!picked.remove(file)) picked.add(file);
+            show();
+        });
         if (Album.type(file.getName()) == Album.PHOTO) {
             ImageView image = new ImageView(activity);
             image.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -158,6 +199,21 @@ final class AlbumScreen {
             TextView label = text(Album.type(file.getName()) == Album.VIDEO ? "▶\nВидео" : "♪\nЗапись", 16, ink);
             label.setGravity(Gravity.CENTER);
             box.addView(label, new FrameLayout.LayoutParams(-1, -1));
+        }
+        if (selecting) {
+            boolean on = picked.contains(file);
+            GradientDrawable frame = new GradientDrawable();
+            frame.setColor(on ? 0x3305FFEC : 0);
+            frame.setStroke(dp(on ? 3 : 1), on ? accent : line);
+            View mark = new View(activity);
+            mark.setBackground(frame);
+            box.addView(mark, new FrameLayout.LayoutParams(-1, -1));
+            if (on) {
+                TextView tick = text("✓", 16, 0xFF061211);
+                tick.setGravity(Gravity.CENTER);
+                tick.setBackgroundColor(accent);
+                box.addView(tick, new FrameLayout.LayoutParams(dp(26), dp(26), Gravity.END | Gravity.TOP));
+            }
         }
         return box;
     }
@@ -179,25 +235,29 @@ final class AlbumScreen {
                 .setTitle(file.getName() + " · " + size)
                 .setItems(new String[]{"Открыть", "Скачать в телефон", "Удалить"}, (d, which) -> {
                     if (which == 0) preview(file);
-                    else if (which == 1) export(file);
-                    else confirmDelete(file);
+                    else if (which == 1) export(Collections.singletonList(file));
+                    else confirmDelete(Collections.singletonList(file));
                 }).show();
     }
 
-    private void export(File file) {
+    private void export(List<File> files) {
         if (Build.VERSION.SDK_INT < 29) {
             toast("Нужен Android 10 или новее");
             return;
         }
         thumbnails.execute(() -> {
-            String result;
-            try {
-                album.export(file);
-                result = "Сохранено в папку «Мои очки»";
-            } catch (Exception e) {
-                result = "Не сохранилось: " + e.getMessage();
+            int saved = 0;
+            String error = null;
+            for (File file : files) {
+                try {
+                    album.export(file);
+                    saved++;
+                } catch (Exception e) {
+                    error = e.getMessage();
+                }
             }
-            String message = result;
+            String message = error == null ? "Сохранено в папку «Мои очки»: " + saved
+                    : "Сохранено " + saved + " из " + files.size() + ": " + error;
             activity.runOnUiThread(() -> toast(message));
         });
     }
@@ -206,13 +266,16 @@ final class AlbumScreen {
         Toast.makeText(activity, message, Toast.LENGTH_LONG).show();
     }
 
-    private void confirmDelete(File file) {
+    private void confirmDelete(List<File> files) {
         new AlertDialog.Builder(activity)
-                .setTitle("Удалить из приложения?")
+                .setTitle("Удалить из приложения: " + files.size() + "?")
                 .setMessage("Копия в памяти очков и уже скачанные в телефон файлы останутся.")
                 .setPositiveButton("Удалить", (d, w) -> {
-                    if (!file.delete()) toast("Не удалось удалить");
-                    show();
+                    int failed = 0;
+                    for (File file : files) if (!file.delete()) failed++;
+                    if (failed > 0) toast("Не удалось удалить: " + failed);
+                    if (selecting) select(false);
+                    else show();
                 })
                 .setNegativeButton("Отмена", null).show();
     }
