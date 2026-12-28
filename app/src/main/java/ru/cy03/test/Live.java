@@ -50,6 +50,11 @@ final class Live {
     private final ByteArrayOutputStream unit = new ByteArrayOutputStream();
     private long unitTime = -1;
     private boolean keyUnit, sawKey, showing;
+    /** Frames are shown this long after arrival, so that uneven delivery over Wi-Fi is smoothed out. */
+    private static final long DELAY_NS = 200_000_000L;
+    private long clockOffset = Long.MIN_VALUE;
+    private long statsSince, lastArrival, longestGap, bytes;
+    private int frames;
     private int cseq;
     private String session = "";
 
@@ -314,20 +319,30 @@ final class Live {
         }
         if (!sawKey && !key) return; // the picture can only start from a key frame
         sawKey = true;
-        int in = codec.dequeueInputBuffer(20000);
+        measure(frame.length);
+        // Wait for room instead of dropping: a lost frame freezes the picture until the next key frame.
+        int in = -1;
+        for (int i = 0; i < 100 && in < 0 && !stopped; i++) {
+            in = codec.dequeueInputBuffer(5000);
+            if (in < 0) drain();
+        }
         if (in >= 0) {
             ByteBuffer buffer = codec.getInputBuffer(in);
             if (frame.length <= buffer.capacity()) {
                 buffer.put(frame);
-                codec.queueInputBuffer(in, 0, frame.length, System.nanoTime() / 1000, 0);
+                codec.queueInputBuffer(in, 0, frame.length, unitTime * 100 / 9, 0); // RTP runs at 90 kHz
             } else {
                 codec.queueInputBuffer(in, 0, 0, 0, 0);
             }
         } else {
-            sawKey = false; // a frame was lost, wait for the next key frame
+            sawKey = false;
         }
+        drain();
+    }
+
+    private void drain() {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        for (int out = codec.dequeueOutputBuffer(info, 0); out != MediaCodec.INFO_TRY_AGAIN_LATER;
+        for (int out = codec.dequeueOutputBuffer(info, 2000); out != MediaCodec.INFO_TRY_AGAIN_LATER;
              out = codec.dequeueOutputBuffer(info, 0)) {
             if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 MediaFormat f = codec.getOutputFormat();
@@ -340,13 +355,36 @@ final class Live {
                     if (!stopped) listener.size(width, height);
                 });
             } else if (out >= 0) {
-                codec.releaseOutputBuffer(out, true);
+                // Show at the camera's own pace; start the clock again after a long stall or a jump.
+                long now = System.nanoTime();
+                long at = info.presentationTimeUs * 1000 + clockOffset;
+                if (clockOffset == Long.MIN_VALUE || at < now || at > now + 2 * DELAY_NS) {
+                    at = now + DELAY_NS;
+                    clockOffset = at - info.presentationTimeUs * 1000;
+                }
+                codec.releaseOutputBuffer(out, at);
                 if (!showing) {
                     showing = true;
                     state("");
                 }
             }
         }
+    }
+
+    /** Writes to the log how evenly the video arrives, every five seconds. */
+    private void measure(int size) {
+        long now = System.currentTimeMillis();
+        if (statsSince == 0) statsSince = lastArrival = now;
+        longestGap = Math.max(longestGap, now - lastArrival);
+        lastArrival = now;
+        frames++;
+        bytes += size;
+        if (now - statsSince < 5000) return;
+        note("Видео: " + frames * 1000 / (now - statsSince) + " кадр/с, " + bytes * 8 / (now - statsSince)
+                + " кбит/с, самая долгая пауза " + longestGap + " мс");
+        statsSince = now;
+        longestGap = bytes = 0;
+        frames = 0;
     }
 
     private static ByteBuffer withStart(byte[] nal) {
@@ -360,6 +398,8 @@ final class Live {
         unitTime = -1;
         fragment = null;
         keyUnit = false;
+        clockOffset = Long.MIN_VALUE;
+        statsSince = 0;
         if (codec == null) return;
         try {
             codec.release();
