@@ -105,6 +105,9 @@ public class MainActivity extends Activity implements Brain.Listener {
     private long ignoreWakeUntil, photoStarted;
     private WifiPhoto wifi;
     private boolean awaitingSsid;
+    private Live live;
+    private android.app.Dialog liveDialog;
+    private boolean awaitingLive;
     private TextView answerView, modelStatus;
     private long askedAt;
     private final Runnable autoStop = () -> stopRecord();
@@ -367,6 +370,7 @@ public class MainActivity extends Activity implements Brain.Listener {
     private ScrollView buildHome() {
         LinearLayout page = column(20);
         page.addView(new Art(this, false), new LinearLayout.LayoutParams(-1, dp(260)));
+        button(page, "Трансляция с камеры", v -> startLive());
         LinearLayout state = column(8);
         state.setOnClickListener(v -> {
             if (!ready) connect();
@@ -824,6 +828,7 @@ public class MainActivity extends Activity implements Brain.Listener {
     }
 
     private void close() {
+        stopLive();
         main.removeCallbacks(retry);
         stopScan();
         if (gatt != null) {
@@ -1005,10 +1010,11 @@ public class MainActivity extends Activity implements Brain.Listener {
         }
         say(String.format("← %02x: %s", cmd, hex(p)));
         if (cmd == 0x25 && awaitingSsid) onSsid(p);
+        if (cmd == 0x25 && awaitingLive) onLiveSsid(p);
         if (cmd == 0x45 && p.length > 9) {
             importing = p[9] == 1;
             // Open although the app is not transferring anything: close it.
-            if (importing && wifi == null && !awaitingSsid && !photoBusy) send(0x44, 0x30, 0x01);
+            if (importing && wifi == null && live == null && !awaitingSsid && !photoBusy) send(0x44, 0x30, 0x01);
         }
         if (cmd == 0x23 || cmd == 0x34) main.removeCallbacks(autoSync); // recording has started
         if (cmd == 0x42 && p.length >= 2) onCount(((p[0] & 0xFF) << 8) | (p[1] & 0xFF));
@@ -1135,6 +1141,122 @@ public class MainActivity extends Activity implements Brain.Listener {
     }
 
     private Runnable joinWifi;
+
+    // ---------- Live picture ----------
+
+    private void startLive() {
+        if (Build.VERSION.SDK_INT < 29) {
+            warn("Нужен Android 10 или новее");
+            return;
+        }
+        if (!ready) {
+            warn("Сначала подключите очки");
+            return;
+        }
+        if (live != null || liveDialog != null) return;
+        if (photoBusy || thinking || recording || syncing) {
+            warn("Дождитесь окончания текущего действия");
+            return;
+        }
+        if (!getApplicationContext().getSystemService(WifiManager.class).isWifiEnabled()) {
+            warn("Включите Wi-Fi на телефоне");
+            return;
+        }
+        android.app.Dialog dialog = new android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        FrameLayout box = new FrameLayout(this);
+        android.view.SurfaceView picture = new android.view.SurfaceView(this);
+        box.addView(picture, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        TextView state = text("Включаю камеру…", 16, ink());
+        state.setGravity(Gravity.CENTER);
+        box.addView(state, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        TextView close = text("✕  Закрыть", 16, ink());
+        close.setPadding(dp(20), dp(12), dp(20), dp(12));
+        close.setBackground(shape(0x66000000, 28, line()));
+        close.setOnClickListener(v -> dialog.dismiss());
+        FrameLayout.LayoutParams bottom = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        bottom.bottomMargin = dp(28);
+        box.addView(close, bottom);
+        picture.getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(android.view.SurfaceHolder holder) {
+                if (liveDialog != dialog || live != null) return;
+                live = new Live(MainActivity.this, holder.getSurface(), new Live.Listener() {
+                    @Override
+                    public void state(String value) {
+                        state.setText(value);
+                    }
+
+                    @Override
+                    public void size(int width, int height) {
+                        // Keep the proportions of the camera inside the screen.
+                        float scale = Math.min(box.getWidth() / (float) width, box.getHeight() / (float) height);
+                        picture.setLayoutParams(new FrameLayout.LayoutParams(
+                                (int) (width * scale), (int) (height * scale), Gravity.CENTER));
+                    }
+
+                    @Override
+                    public void note(String value) {
+                        say(value);
+                    }
+                });
+                awaitingLive = true;
+                send(0x67, 0x30);
+                main.postDelayed(liveTimeout, 10000);
+            }
+
+            @Override
+            public void surfaceChanged(android.view.SurfaceHolder holder, int format, int width, int height) {}
+
+            @Override
+            public void surfaceDestroyed(android.view.SurfaceHolder holder) {
+                dialog.dismiss();
+            }
+        });
+        dialog.setOnDismissListener(d -> stopLive());
+        dialog.setContentView(box);
+        liveDialog = dialog;
+        photoBusy = true; // no photos, questions or file sync meanwhile
+        dialog.show();
+    }
+
+    private final Runnable liveTimeout = () -> {
+        if (!awaitingLive) return;
+        warn("Очки не включили трансляцию");
+        stopLive();
+    };
+
+    private void onLiveSsid(byte[] p) {
+        StringBuilder name = new StringBuilder();
+        for (byte b : p) {
+            if (b >= 0x20 && b < 0x7f) name.append((char) b);
+            else if (name.length() >= 4) break;
+        }
+        String ssid = name.toString().trim();
+        if (ssid.length() < 4 || live == null) return;
+        awaitingLive = false;
+        main.removeCallbacks(liveTimeout);
+        say("Сеть очков: " + ssid);
+        Live current = live;
+        main.postDelayed(() -> {
+            if (live == current) current.join(ssid);
+        }, 4000); // the access point needs a moment to appear
+    }
+
+    private void stopLive() {
+        if (liveDialog == null) return;
+        android.app.Dialog dialog = liveDialog;
+        liveDialog = null;
+        main.removeCallbacks(liveTimeout);
+        awaitingLive = false;
+        if (live != null) {
+            live.stop();
+            live = null;
+            send(0x44, 0x30, 0x01); // end of the session, nothing is deleted
+        }
+        photoBusy = false;
+        dialog.dismiss();
+    }
 
     private void cancelDetailed() {
         main.removeCallbacks(askCount);
